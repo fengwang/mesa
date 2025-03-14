@@ -28,6 +28,8 @@
 #include "main/consts_exts.h"
 #include "main/shader_types.h"
 #include "util/u_math.h"
+#include "main/shader_time.h"
+#include "shader_time.h"
 
 /**
  * This file contains code to do a nir-based linking for uniform blocks. This
@@ -208,8 +210,21 @@ link_cross_validate_uniform_block(void *mem_ctx,
       struct gl_uniform_block *old_block = &(*linked_blocks)[i];
 
       if ((is_spirv && old_block->Binding == new_block->Binding) ||
-          (!is_spirv && (strcmp(old_block->name.string, new_block->name.string) == 0)))
+          (!is_spirv && (strcmp(old_block->name.string, new_block->name.string) == 0))) {
+
+         /* This is a workaround for creating the extra block, because it is
+          * duplicated with different bindings so here choose the highest one.
+          * Since there is a limited amount of bindings available, we need to
+          * to find a way to add the extra SSBO that doesn't mess with the
+          * bindings and preferably also does not touch the IR. */
+         if (strcmp(old_block->name.string, SHADER_TIME_IFACE_NAME) == 0) {
+            int max_binding = MAX2(old_block->Binding, new_block->Binding);
+            old_block->Binding = max_binding;
+            new_block->Binding = max_binding;
+         }
+
          return link_blocks_are_compatible(old_block, new_block) ? i : -1;
+      }
    }
 
    *linked_blocks = reralloc(mem_ctx, *linked_blocks,
@@ -1245,7 +1260,8 @@ link_linked_shader_uniform_blocks(void *mem_ctx,
 }
 
 bool
-gl_nir_link_uniform_blocks(const struct gl_constants *consts,
+gl_nir_link_uniform_blocks(struct gl_context *ctx,
+      const struct gl_constants *consts,
                            struct gl_shader_program *prog)
 {
    void *mem_ctx = ralloc_context(NULL);
@@ -1310,19 +1326,34 @@ gl_nir_link_uniform_blocks(const struct gl_constants *consts,
       linked->Program->info.num_ubos = num_ubo_blocks;
 
       /* Copy ssbo blocks to linked shader list */
-      linked->Program->sh.ShaderStorageBlocks = NULL;
-      if (num_ssbo_blocks) {
-         linked->Program->sh.ShaderStorageBlocks =
-            ralloc_array(linked, struct gl_uniform_block *, num_ssbo_blocks);
-      }
       ralloc_steal(linked, ssbo_blocks);
-      for (unsigned i = 0; i < num_ssbo_blocks; i++) {
-         linked->Program->sh.ShaderStorageBlocks[i] = &ssbo_blocks[i];
-      }
 
       /* See previous comment on num_ubo_blocks */
-      linked->Program->nir->info.num_ssbos = num_ssbo_blocks;
-      linked->Program->info.num_ssbos = num_ssbo_blocks;
+      linked->Program->nir->info.num_ssbos =
+         ctx->shader_profiling_enabled ? num_ssbo_blocks + 1 : num_ssbo_blocks;
+      linked->Program->info.num_ssbos = linked->Program->nir->info.num_ssbos;
+
+      linked->Program->sh.ShaderStorageBlocks = NULL;
+      if (linked->Program->info.num_ssbos > 0)
+         linked->Program->sh.ShaderStorageBlocks =
+            ralloc_array(linked, struct gl_uniform_block*, linked->Program->info.num_ssbos);
+
+      struct gl_uniform_block *ssbo_prof_block = NULL;
+      if (ctx->shader_profiling_enabled) {
+         GLuint highest_bind = 0;
+         for (unsigned i = 0; i < num_ssbo_blocks; i++) {
+            if (ssbo_blocks[i].Binding >= highest_bind) {
+               highest_bind = ssbo_blocks[i].Binding;
+            }
+         }
+         ssbo_prof_block = create_shader_time_block((void*)linked, highest_bind + 1);
+         linked->Program->sh.ShaderStorageBlocks[0] = ssbo_prof_block;
+      }
+
+      for (unsigned i = 0; i < num_ssbo_blocks; i++) {
+         int idx = ssbo_prof_block ? i + 1 : i;
+         linked->Program->sh.ShaderStorageBlocks[idx] = &ssbo_blocks[i];
+      }
    }
 
    if (!nir_interstage_cross_validate_uniform_blocks(prog, BLOCK_UBO))

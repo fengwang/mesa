@@ -121,6 +121,7 @@
 #include "shared.h"
 #include "shaderobj.h"
 #include "shaderimage.h"
+#include "shader_time.h"
 #include "state.h"
 #include "util/u_debug.h"
 #include "util/disk_cache.h"
@@ -689,6 +690,7 @@ init_attrib_groups(struct gl_context *ctx)
    _mesa_init_transform_feedback( ctx );
    _mesa_init_viewport( ctx );
    _mesa_init_resident_handles( ctx );
+   _mesa_init_shader_times( ctx );
 
    if (!_mesa_init_texture( ctx ))
       return GL_FALSE;
@@ -973,6 +975,8 @@ _mesa_initialize_context(struct gl_context *ctx,
    /* misc one-time initializations */
    _mesa_initialize(NULL);
 
+   ctx->shader_profiling_enabled = false;
+
    /* Plug in driver functions and context pointer here.
     * This is important because when we call alloc_shared_state() below
     * we'll call ctx->Driver.NewTextureObject() to create the default
@@ -1105,6 +1109,7 @@ _mesa_free_context_data(struct gl_context *ctx, bool destroy_debug_output)
    _mesa_free_performance_queries(ctx);
    _mesa_free_perfomance_monitor_groups(ctx);
    _mesa_free_resident_handles(ctx);
+   _mesa_free_shader_times(ctx);
 
    _mesa_reference_buffer_object(ctx, &ctx->Pack.BufferObj, NULL);
    _mesa_reference_buffer_object(ctx, &ctx->Unpack.BufferObj, NULL);

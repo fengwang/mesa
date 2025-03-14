@@ -49,6 +49,7 @@
 #include "state_tracker/st_draw.h"
 #include "util/u_draw.h"
 #include "util/u_threaded_context.h"
+#include "shader_time.h"
 
 typedef struct {
    GLuint count;
@@ -1175,7 +1176,9 @@ _mesa_draw_arrays(struct gl_context *ctx, GLenum mode, GLint start,
 
    st_prepare_draw(ctx, ST_PIPELINE_RENDER_STATE_MASK);
 
+   _mesa_prepare_shader_time_buffer(ctx);
    ctx->Driver.DrawGallium(ctx, &info, ctx->DrawID, NULL, &draw, 1);
+   _mesa_collect_and_report_shader_time(ctx);
 
    if (MESA_DEBUG_FLAGS & DEBUG_ALWAYS_FLUSH) {
       _mesa_flush(ctx);
@@ -1481,7 +1484,9 @@ _mesa_MultiDrawArrays(GLenum mode, const GLint *first,
 
    st_prepare_draw(ctx, ST_PIPELINE_RENDER_STATE_MASK);
 
+   _mesa_prepare_shader_time_buffer(ctx);
    ctx->Driver.DrawGallium(ctx, &info, 0, NULL, draw, primcount);
+   _mesa_collect_and_report_shader_time(ctx);
 
    if (MESA_DEBUG_FLAGS & DEBUG_ALWAYS_FLUSH)
       _mesa_flush(ctx);
@@ -1702,7 +1707,9 @@ _mesa_validated_drawrangeelements(struct gl_context *ctx,
    if (!validate_index_bounds(ctx, &info, &draw, 1))
       return;
 
+   _mesa_prepare_shader_time_buffer(ctx);
    ctx->Driver.DrawGallium(ctx, &info, ctx->DrawID, NULL, &draw, 1);
+   _mesa_collect_and_report_shader_time(ctx);
 
    if (MESA_DEBUG_FLAGS & DEBUG_ALWAYS_FLUSH) {
       _mesa_flush(ctx);
@@ -2119,7 +2126,9 @@ _mesa_validated_multidrawelements(struct gl_context *ctx,
       if (!validate_index_bounds(ctx, &info, draw, primcount))
          return;
 
+      _mesa_prepare_shader_time_buffer(ctx);
       ctx->Driver.DrawGallium(ctx, &info, 0, NULL, draw, primcount);
+      _mesa_collect_and_report_shader_time(ctx);
    } else {
       /* draw[i].start would overflow. Draw one at a time. */
       assert(info.has_user_indices);
@@ -2143,7 +2152,9 @@ _mesa_validated_multidrawelements(struct gl_context *ctx,
          if (!draw.count || !validate_index_bounds(ctx, &info, &draw, 1))
             continue;
 
+         _mesa_prepare_shader_time_buffer(ctx);
          ctx->Driver.DrawGallium(ctx, &info, i, NULL, &draw, 1);
+         _mesa_collect_and_report_shader_time(ctx);
       }
    }
 
@@ -2303,7 +2314,9 @@ _mesa_DrawTransformFeedbackStreamInstanced(GLenum mode, GLuint name,
    info.mode = mode;
    info.instance_count = primcount;
 
+   _mesa_prepare_shader_time_buffer(ctx);
    ctx->Driver.DrawGallium(ctx, &info, 0, &indirect, &draw, 1);
+   _mesa_collect_and_report_shader_time(ctx);
 
    if (MESA_DEBUG_FLAGS & DEBUG_ALWAYS_FLUSH) {
       _mesa_flush(ctx);
@@ -2471,7 +2484,9 @@ _mesa_MultiDrawArraysIndirect(GLenum mode, const GLvoid *indirect,
          if (!draw.count)
             continue;
 
+         _mesa_prepare_shader_time_buffer(ctx);
          ctx->Driver.DrawGallium(ctx, &info, i, NULL, &draw, 1);
+         _mesa_collect_and_report_shader_time(ctx);
          ptr += stride;
       }
 
@@ -2586,7 +2601,9 @@ _mesa_MultiDrawElementsIndirect(GLenum mode, GLenum type,
          if (!draw.count || !validate_index_bounds(ctx, &info, &draw, 1))
             continue;
 
+         _mesa_prepare_shader_time_buffer(ctx);
          ctx->Driver.DrawGallium(ctx, &info, i, NULL, &draw, 1);
+         _mesa_collect_and_report_shader_time(ctx);
          ptr += stride;
       }
 
@@ -2695,3 +2712,4 @@ _mesa_MultiModeDrawElementsIBM( const GLenum * mode, const GLsizei * count,
       }
    }
 }
+

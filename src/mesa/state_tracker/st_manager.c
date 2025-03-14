@@ -1036,6 +1036,15 @@ st_api_create_context(struct pipe_frontend_screen *fscreen,
    st->ctx->invalidate_on_gl_viewport =
       fscreen->get_param(fscreen, ST_MANAGER_BROKEN_INVALIDATE);
 
+   if (getenv("MESA_SHADER_TIME"))
+      st->ctx->shader_profiling_enabled = true;
+
+   if (st->ctx->shader_profiling_enabled && !st->screen->caps.shader_atomic_int64) {
+      st->ctx->shader_profiling_enabled = false;
+      fprintf(stderr, "MESA_SHADER_TIME requires atomic 64 bit support\n");
+   }
+
+
    st->frontend_screen = fscreen;
 
    if (st->ctx->IntelBlackholeRender &&

@@ -1480,7 +1480,8 @@ gl_nir_lower_optimize_varyings(const struct gl_constants *consts,
 }
 
 bool
-gl_nir_link_spirv(const struct pipe_screen *screen,
+gl_nir_link_spirv(struct gl_context *ctx,
+                  const struct pipe_screen *screen,
                   const struct gl_constants *consts,
                   const struct gl_extensions *exts,
                   struct gl_shader_program *prog,
@@ -1518,7 +1519,7 @@ gl_nir_link_spirv(const struct pipe_screen *screen,
       }
    }
 
-   if (!gl_nir_link_uniform_blocks(consts, prog))
+   if (!gl_nir_link_uniform_blocks(ctx, consts, prog))
       return false;
 
    if (!gl_nir_link_uniforms(consts, prog, options->fill_parameters))
@@ -3916,7 +3917,7 @@ gl_nir_link_glsl(struct gl_context *ctx, struct gl_shader_program *prog)
       }
    }
 
-   if (!gl_nir_link_uniform_blocks(consts, prog))
+   if (!gl_nir_link_uniform_blocks(ctx, consts, prog))
       goto done;
 
    if (!gl_nir_link_uniforms(consts, prog, true))

@@ -405,6 +405,17 @@ st_link_glsl_to_nir(struct gl_context *ctx,
 
    /* Return early if we are loading the shader from on-disk cache */
    if (st_load_nir_from_disk_cache(ctx, shader_program)) {
+
+      /* Do any modifications that we don't want to save to the cache */
+      if (ctx->shader_profiling_enabled) {
+         for (unsigned i = 0; i < MESA_SHADER_STAGES; i++) {
+            if (shader_program->_LinkedShaders[i])
+               NIR_PASS(_,
+                        shader_program->_LinkedShaders[i]->Program->nir,
+                        gl_nir_shader_time);
+         }
+      }
+
       return GL_TRUE;
    }
 
@@ -463,7 +474,7 @@ st_link_glsl_to_nir(struct gl_context *ctx,
       static const gl_nir_linker_options opts = {
          true /*fill_parameters */
       };
-      if (!gl_nir_link_spirv(ctx->screen, &ctx->Const, &ctx->Extensions,
+      if (!gl_nir_link_spirv(ctx, ctx->screen, &ctx->Const, &ctx->Extensions,
                              shader_program, &opts))
          return GL_FALSE;
    }
@@ -591,6 +602,10 @@ st_link_glsl_to_nir(struct gl_context *ctx,
          st_translate_stream_output_info(prog);
 
       st_store_nir_in_disk_cache(st, prog);
+
+      if (ctx->shader_profiling_enabled) {
+         NIR_PASS(_, shader->Program->nir, gl_nir_shader_time);
+      }
 
       st_release_variants(st, prog);
       char *error = st_finalize_program(st, prog, true);

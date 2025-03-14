@@ -182,6 +182,8 @@ files_libmesa = files(
   'main/shader_query.cpp',
   'main/shaderapi.c',
   'main/shaderapi.h',
+  'main/shader_time.c',
+  'main/shader_time.h',
   'main/shaderimage.c',
   'main/shaderimage.h',
   'main/shaderobj.c',

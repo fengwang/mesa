@@ -131,7 +131,6 @@ _mesa_check_disallowed_mapping(const struct gl_buffer_object *obj)
             GL_MAP_PERSISTENT_BIT);
 }
 
-
 extern void
 _mesa_init_buffer_objects(struct gl_context *ctx);
 
@@ -261,5 +260,12 @@ _mesa_ClearBufferSubData_sw(struct gl_context *ctx,
                             const GLvoid *clearValue,
                             GLsizeiptr clearValueSize,
                             struct gl_buffer_object *bufObj);
+
+extern void
+_mesa_bind_buffer_base_shader_storage_buffer(struct gl_context *ctx,
+                                       GLuint index,
+                                       struct gl_buffer_object *bufObj);
+
+
 
 #endif
