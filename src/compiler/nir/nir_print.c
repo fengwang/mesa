@@ -2827,6 +2827,10 @@ print_shader_info(const struct shader_info *info, FILE *fp)
       print_nz_bool(fp, "nv", info->mesh.nv);
       break;
 
+      case MESA_SHADER_ML:
+      /* Nothing for now */
+      break;
+
    default:
       fprintf(fp, "Unhandled stage %d\n", info->stage);
    }

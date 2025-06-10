@@ -52,6 +52,7 @@ gl_shader_stage_name(gl_shader_stage stage)
       ENUM(MESA_SHADER_INTERSECTION),
       ENUM(MESA_SHADER_CALLABLE),
       ENUM(MESA_SHADER_KERNEL),
+      ENUM(MESA_SHADER_ML),
    };
    STATIC_ASSERT(ARRAY_SIZE(names) == MESA_ALL_SHADER_STAGES);
    return NAME(stage);
