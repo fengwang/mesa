@@ -350,6 +350,8 @@ index("unsigned", "dilation_x")
 index("unsigned", "dilation_y")
 index("bool", "depthwise")
 index("struct glsl_permutation", "permutation")
+index("unsigned", "weight_x")
+index("unsigned", "weight_y")
 
 intrinsic("nop", flags=[CAN_ELIMINATE])
 
@@ -2564,4 +2566,14 @@ intrinsic(name='transpose',
           src_comp=[-1, -1],  # Srcs: InputTensorHandle, OutputTensorHandle
           dest_comp=-1,       # No SSA destination; output is via writing to OutputTensorHandle
           indices=[PERMUTATION],
+         )
+
+# Transform a tensor according to the algorithm for the input tensor of a strided convolution as
+# described in "Take it in your stride: Do we need striding in CNNs?" https://arxiv.org/pdf/1712.02502
+# This algorith transforms an input tensor expanding its input channels so the non-unity strided
+# convolution can be lowered to a unity-strided convolution.
+intrinsic(name='spatio_channel_restructuring',
+          src_comp=[-1, -1],  # Srcs: InputTensorHandle, OutputTensorHandle
+          dest_comp=-1,       # No SSA destination; output is via writing to OutputTensorHandle
+          indices=[STRIDE_X, STRIDE_Y, PADDING, WEIGHT_X, WEIGHT_Y],
          )
