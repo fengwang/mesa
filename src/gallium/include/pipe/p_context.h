@@ -88,6 +88,7 @@ struct u_upload_mgr;
 struct util_debug_callback;
 struct u_vbuf;
 struct pipe_context;
+struct nir_shader;
 
 typedef void (*pipe_draw_func)(struct pipe_context *pipe,
                                const struct pipe_draw_info *info,
@@ -1242,13 +1243,13 @@ struct pipe_context {
     * little effort as strictly needed.
     *
     * \param ctx         pipe context
-    * \param operations  array containing the definitions of the operations in the graph
-    * \param count       number of operations
+    * \param subgraph    subgraph as a NIR program
     * \return            a newly allocated pipe_ml_subgraph
     */
    struct pipe_ml_subgraph *(*ml_subgraph_create)(struct pipe_context *context,
-                                                  const struct pipe_ml_operation *operations,
-                                                  unsigned count);
+                                                  struct nir_shader *subgraph,
+                                                  struct pipe_resource **resources,
+                                                  unsigned resource_count);
 
    /**
     * Invokes a ML subgraph for a given input tensor.

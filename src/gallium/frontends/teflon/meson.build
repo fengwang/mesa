@@ -7,5 +7,5 @@ libteflon_st = static_library(
   c_args : [  ],
   gnu_symbol_visibility : 'hidden',
   include_directories : [ inc_include, inc_src, inc_util, inc_gallium, inc_gallium_aux ],
-  dependencies : [ idep_mesautil ]
+  dependencies : [ idep_mesautil, idep_nir ]
 )
