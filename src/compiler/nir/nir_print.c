@@ -1687,6 +1687,22 @@ print_intrinsic_instr(nir_intrinsic_instr *instr, print_state *state)
                  glsl_interp_mode_name(nir_intrinsic_interp_mode(instr)));
          break;
 
+         case NIR_INTRINSIC_PADDING: {
+            fprintf(fp, "padding=");
+            switch (nir_intrinsic_padding(instr)) {
+            case nir_conv_padding_same:
+               fprintf(fp, "same");
+               break;
+            case nir_conv_padding_valid:
+               fprintf(fp, "valid");
+               break;
+            default:
+               fprintf(fp, "unknown");
+               break;
+            }
+            break;
+         }
+
       default: {
          unsigned off = info->index_map[idx] - 1;
          fprintf(fp, "%s=%d", nir_intrinsic_index_names[idx], instr->const_index[off]);

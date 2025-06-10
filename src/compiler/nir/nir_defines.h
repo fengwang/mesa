@@ -255,6 +255,11 @@ typedef union {
    uint64_t u64;
 } nir_const_value;
 
+typedef enum {
+   nir_conv_padding_same,
+   nir_conv_padding_valid,
+} nir_conv_padding;
+
 #define NIR_ALU_TYPE_SIZE_MASK      0x79
 #define NIR_ALU_TYPE_BASE_TYPE_MASK 0x86
 
