@@ -74,6 +74,7 @@ enum glsl_base_type {
    GLSL_TYPE_BOOL,
    GLSL_TYPE_COOPERATIVE_MATRIX,
    GLSL_TYPE_SAMPLER,
+   GLSL_TYPE_TENSOR,
    GLSL_TYPE_TEXTURE,
    GLSL_TYPE_IMAGE,
    GLSL_TYPE_ATOMIC_UINT,
@@ -290,6 +291,21 @@ struct glsl_cmat_description {
    uint8_t use; /* enum glsl_cmat_use */
 };
 
+#define GLSL_MAX_TENSOR_RANK 4
+
+struct glsl_tensor_description {
+   enum glsl_base_type element_type;
+   uint8_t rank; // Number of dimensions (e.g., 2 for matrix, 4 for a 4D tensor)
+   uint32_t dims[GLSL_MAX_TENSOR_RANK]; // Array of dimension sizes (e.g., {D0, D1, D2, D3})
+   int zero_point;
+   float scale;
+   bool channels_last;
+};
+
+struct glsl_permutation {
+   uint8_t dims[4];
+};
+
 const char *glsl_get_type_name(const glsl_type *type);
 
 struct glsl_type {
@@ -309,6 +325,7 @@ struct glsl_type {
    unsigned interface_row_major:1;
 
    struct glsl_cmat_description cmat_desc;
+   struct glsl_tensor_description tensor_desc;
 
    /**
     * For \c GLSL_TYPE_STRUCT this specifies if the struct is packed or not.
@@ -524,6 +541,7 @@ static inline bool glsl_type_is_subroutine(const glsl_type *t) { return t->base_
 static inline bool glsl_type_is_error(const glsl_type *t) { return t->base_type == GLSL_TYPE_ERROR; }
 static inline bool glsl_type_is_double(const glsl_type *t) { return t->base_type == GLSL_TYPE_DOUBLE; }
 static inline bool glsl_type_is_float(const glsl_type *t) { return t->base_type == GLSL_TYPE_FLOAT; }
+static inline bool glsl_type_is_tensor(const glsl_type *t) { return t->base_type == GLSL_TYPE_TENSOR; }
 
 static inline bool
 glsl_type_is_numeric(const glsl_type *t)
@@ -811,6 +829,8 @@ const glsl_type *glsl_type_wrap_in_arrays(const glsl_type *t,
 const glsl_type *glsl_get_cmat_element(const glsl_type *t);
 const struct glsl_cmat_description *glsl_get_cmat_description(const glsl_type *t);
 
+const struct glsl_tensor_description *glsl_get_tensor_description(const glsl_type *t);
+
 /**
  * Return the amount of atomic counter storage required for a type.
  */
@@ -1042,6 +1062,7 @@ const glsl_type *glsl_struct_type_with_explicit_alignment(const glsl_struct_fiel
                                                                  const char *name,
                                                                  bool packed,
                                                                  unsigned explicit_alignment);
+const glsl_type *glsl_tensor_type(const struct glsl_tensor_description *desc);
 
 static inline const glsl_type *
 glsl_struct_type(const glsl_struct_field *fields, unsigned num_fields,

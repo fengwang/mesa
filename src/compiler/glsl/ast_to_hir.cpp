@@ -1205,6 +1205,9 @@ do_comparison(void *mem_ctx, int operation, ir_rvalue *op0, ir_rvalue *op1)
 
    case GLSL_TYPE_COOPERATIVE_MATRIX:
       unreachable("unsupported base type cooperative matrix");
+
+   case GLSL_TYPE_TENSOR:
+      unreachable("unsupported base type tensor");
    }
 
    if (cmp == NULL)
