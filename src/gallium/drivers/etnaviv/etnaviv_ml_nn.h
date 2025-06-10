@@ -5,6 +5,7 @@
 
 #include "etnaviv_ml.h"
 #include "etnaviv_context.h"
+#include "nir.h"
 
 void
 etna_ml_calc_addition_sizes(unsigned *input_width, unsigned *input_height, unsigned *input_channels,
@@ -28,9 +29,19 @@ etna_ml_lower_convolution(struct etna_ml_subgraph *subgraph,
                           struct etna_operation *operation);
 
 void
+etna_ml_lower_convolution_nir(struct etna_ml_subgraph *subgraph,
+                              nir_intrinsic_instr *intr,
+                              struct etna_operation *operation);
+
+void
 etna_ml_lower_add(struct etna_ml_subgraph *subgraph,
                   const struct pipe_ml_operation *poperation,
                   struct etna_operation *operation);
+
+void
+etna_ml_lower_add_nir(struct etna_ml_subgraph *subgraph,
+                      nir_intrinsic_instr *intr,
+                      struct etna_operation *operation);
 
 void
 etna_ml_lower_fully_connected(struct etna_ml_subgraph *subgraph,
