@@ -2577,3 +2577,9 @@ intrinsic(name='spatio_channel_restructuring',
           dest_comp=-1,       # No SSA destination; output is via writing to OutputTensorHandle
           indices=[STRIDE_X, STRIDE_Y, PADDING, WEIGHT_X, WEIGHT_Y],
          )
+
+intrinsic(name='tensor_add',
+          src_comp=[-1, -1, -1],  # Srcs: Input0TensorHandle, Input1TensorHandle, OutputTensorHandle
+          dest_comp=-1,           # No SSA destination; output is via writing to OutputTensorHandle
+          indices=[],
+         )
