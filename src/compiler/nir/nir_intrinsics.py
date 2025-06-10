@@ -349,6 +349,7 @@ index("nir_conv_padding", "padding")
 index("unsigned", "dilation_x")
 index("unsigned", "dilation_y")
 index("bool", "depthwise")
+index("struct glsl_permutation", "permutation")
 
 intrinsic("nop", flags=[CAN_ELIMINATE])
 
@@ -2557,4 +2558,10 @@ intrinsic(name='conv2d',
           src_comp=[-1, -1, -1, -1],  # Srcs: InputTensorHandle, KernelTensorHandle, BiasTensorHandle, OutputTensorHandle
           dest_comp=-1,               # No SSA destination; output is via writing to OutputTensorHandle
           indices=[STRIDE_X, STRIDE_Y, PADDING, DILATION_X, DILATION_Y, DEPTHWISE],
+         )
+
+intrinsic(name='transpose',
+          src_comp=[-1, -1],  # Srcs: InputTensorHandle, OutputTensorHandle
+          dest_comp=-1,       # No SSA destination; output is via writing to OutputTensorHandle
+          indices=[PERMUTATION],
          )

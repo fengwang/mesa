@@ -1703,6 +1703,12 @@ print_intrinsic_instr(nir_intrinsic_instr *instr, print_state *state)
             break;
          }
 
+      case NIR_INTRINSIC_PERMUTATION: {
+         struct glsl_permutation perm = nir_intrinsic_permutation(instr);
+         fprintf(fp, "permutation=%d, %d, %d, %d", perm.dims[0], perm.dims[1], perm.dims[2], perm.dims[3]);
+         break;
+      }
+
       default: {
          unsigned off = info->index_map[idx] - 1;
          fprintf(fp, "%s=%d", nir_intrinsic_index_names[idx], instr->const_index[off]);
