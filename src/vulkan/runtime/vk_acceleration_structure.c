@@ -30,6 +30,8 @@
 #include "vk_command_buffer.h"
 #include "vk_log.h"
 #include "vk_meta.h"
+#include "vk_micromap.h"
+#include "vk_util.h"
 
 #include "bvh/vk_build_interface.h"
 #include "bvh/vk_bvh.h"
@@ -402,6 +404,26 @@ vk_fill_geometry_data(VkAccelerationStructureTypeKHR type, uint32_t first_id, ui
       data.stride = geometry->geometry.triangles.vertexStride;
       data.vertex_format = geometry->geometry.triangles.vertexFormat;
       data.index_format = geometry->geometry.triangles.indexType;
+
+      const VkAccelerationStructureTrianglesOpacityMicromapEXT *micromap_info =
+         vk_find_struct_const(geometry->geometry.triangles.pNext,
+                              ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT);
+
+      if (micromap_info) {
+         data.micromap_indices = micromap_info->indexBuffer.deviceAddress;
+         data.micromap_index_type = micromap_info->indexType;
+         data.micromap_index_stride = (int32_t)micromap_info->indexStride;
+         data.micromap_base_index = micromap_info->baseTriangle;
+
+         data.micromap_addr = 0;      
+         if (micromap_info->micromap) {
+            VK_FROM_HANDLE(vk_micromap, micromap, micromap_info->micromap);
+            data.micromap_addr = micromap->va;
+         }
+      } else {
+         data.micromap_indices = 0;
+      }
+
       break;
    case VK_GEOMETRY_TYPE_AABBS_KHR:
       assert(type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
@@ -1028,8 +1050,15 @@ vk_cmd_build_acceleration_structures(VkCommandBuffer commandBuffer,
 
    for (uint32_t i = 0; i < infoCount; ++i) {
       uint32_t leaf_node_count = 0;
+      bool has_micromap = false;
       for (uint32_t j = 0; j < pInfos[i].geometryCount; ++j) {
          leaf_node_count += ppBuildRangeInfos[i][j].primitiveCount;
+
+         const VkAccelerationStructureGeometryKHR *geometry =
+            pInfos[i].pGeometries ? &pInfos[i].pGeometries[j] : pInfos[i].ppGeometries[j];
+         const VkAccelerationStructureTrianglesOpacityMicromapEXT *micromap_info = vk_find_struct_const(
+            geometry->geometry.triangles.pNext, ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT);
+         has_micromap |= !!micromap_info;
       }
 
       vk_acceleration_structure_build_state_init(&bvh_states[i].vk, cmd_buffer->base.device, leaf_node_count,
@@ -1041,6 +1070,8 @@ vk_cmd_build_acceleration_structures(VkCommandBuffer commandBuffer,
 
       if (bvh_states[i].vk.config.updateable)
          bvh_states[i].leaf_flags |= VK_BUILD_FLAG_ALWAYS_ACTIVE;
+      if (has_micromap)
+         bvh_states[i].leaf_flags |= VK_BUILD_FLAG_HAS_MICROMAPS;
 
       if (bvh_states[i].vk.config.internal_type == VK_INTERNAL_BUILD_TYPE_PLOC) {
          batch_state.any_ploc = true;

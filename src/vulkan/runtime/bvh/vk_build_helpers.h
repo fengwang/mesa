@@ -162,6 +162,8 @@
 #define VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR         2
 #define VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR                 4
 #define VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR              8
+#define VK_GEOMETRY_INSTANCE_FORCE_OPACITY_MICROMAP_2_STATE_EXT   16
+#define VK_GEOMETRY_INSTANCE_DISABLE_OPACITY_MICROMAPS_EXT        32
 
 #define TYPE(type, align)                                                                                              \
    layout(buffer_reference, buffer_reference_align = align, scalar) buffer type##_ref                                  \
@@ -244,7 +246,7 @@ TYPE(vk_accel_struct_serialization_header, 8);
 TYPE(vk_ir_header, 4);
 TYPE(vk_ir_node, 4);
 TYPE(vk_ir_box_node, 4);
-TYPE(vk_ir_triangle_node, 4);
+TYPE(vk_ir_triangle_node, 8);
 TYPE(vk_ir_aabb_node, 4);
 TYPE(vk_ir_instance_node, 8);
 
@@ -406,6 +408,42 @@ load_vertices(VOID_REF vertices, triangle_indices indices, uint32_t vertex_forma
 
    return result;
 }
+
+int32_t
+vk_load_micromap_index(vk_bvh_geometry_data geom_data, uint32_t global_id)
+{
+   int32_t opacity_index = 0;
+   if (geom_data.micromap_indices != 0) {
+      uint64_t index_addr = geom_data.micromap_indices + global_id * geom_data.micromap_index_stride;
+      switch (geom_data.micromap_index_type) {
+      case VK_INDEX_TYPE_UINT16: {
+         opacity_index = DEREF(REF(int16_t)(index_addr));
+         break;
+      }
+      case VK_INDEX_TYPE_UINT32: {
+         opacity_index = DEREF(REF(int32_t)(index_addr));
+         break;
+      }
+      case VK_INDEX_TYPE_NONE_KHR: {
+         opacity_index = int32_t(global_id);
+         break;
+      }
+      case VK_INDEX_TYPE_UINT8_EXT: {
+         opacity_index = DEREF(REF(int8_t)(index_addr));
+         break;
+      }
+      }
+   }
+
+   if (opacity_index >= 0) {
+      opacity_index += int32_t(geom_data.micromap_base_index);
+      if (geom_data.micromap_addr == 0)
+         opacity_index = -4;
+   }
+
+   return opacity_index;
+}
+
 
 /** Compute ceiling of integer quotient of A divided by B.
     From macros.h */
