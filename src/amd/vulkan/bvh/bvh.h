@@ -21,6 +21,17 @@
 #define RADV_INSTANCE_NO_FORCE_NOT_OPAQUE          (1u << 30)
 #define RADV_INSTANCE_TRIANGLE_FACING_CULL_DISABLE (1u << 29)
 #define RADV_INSTANCE_TRIANGLE_FLIP_FACING         (1u << 28)
+#define RADV_INSTANCE_DISABLE_MICROMAPS            (1u << 27)
+#define RADV_INSTANCE_FORCE_2_STATE_MICROMAPS      (1u << 26)
+
+#define RADV_GFX12_INSTANCE_DISABLE_MICROMAPS       (1ul << 52)
+#define RADV_GFX12_INSTANCE_FORCE_2_STATE_MICROMAPS (1ul << 53)
+
+/* [ special_index:2, subdivision_level:4, special_index_enable:1, addr:57 ] */
+#define RADV_MICROMAP_ADDR_SPECIAL_INDEX_ENABLE    (0x1ul << 57)
+#define RADV_MICROMAP_ADDR_SUBDIVISION_LEVEL_SHIFT 58
+#define RADV_MICROMAP_ADDR_SPECIAL_INDEX_SHIFT     62
+#define RADV_MICROMAP_ADDR_ADDR_MASK               (~(0x7ful << 57))
 
 #ifdef VULKAN
 #define VK_UUID_SIZE 16
@@ -71,7 +82,8 @@ struct radv_accel_struct_header {
 
 struct radv_bvh_triangle_node {
    float coords[3][3];
-   uint32_t reserved[3];
+   uint32_t reserved;
+   uint64_t micromap_addr;
    uint32_t triangle_id;
    /* flags in upper 4 bits */
    uint32_t geometry_id_and_flags;
@@ -169,6 +181,26 @@ struct radv_gfx12_instance_node_user_data {
 
 struct radv_gfx12_primitive_node {
    uint32_t dwords[32];
+};
+
+struct radv_micromap_header {
+   uint64_t size;
+   uint64_t serialization_size;
+};
+
+struct radv_micromap_prefix_sum_partition {
+   uint32_t start;
+   uint32_t local_sum;
+};
+
+struct radv_micromap_triangle_header {
+   uint32_t offset;
+   uint32_t level;
+};
+
+struct radv_micromap_serialization_header {
+   uint8_t driver_uuid[VK_UUID_SIZE];
+   uint8_t micromap_compat[VK_UUID_SIZE];
 };
 
 #endif /* BVH_H */

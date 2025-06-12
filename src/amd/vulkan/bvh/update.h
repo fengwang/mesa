@@ -11,8 +11,8 @@
 #include "encode.h"
 
 bool
-radv_build_triangle(inout vk_aabb bounds, VOID_REF dst_ptr, vk_bvh_geometry_data geom_data, uint32_t global_id,
-                    bool gfx12)
+radv_build_triangle(inout vk_aabb bounds, out vk_ir_triangle_node node, VOID_REF dst_ptr,
+                    vk_bvh_geometry_data geom_data, uint32_t global_id, bool gfx12)
 {
    bool is_valid = true;
    triangle_indices indices = load_indices(geom_data.indices, geom_data.index_format, global_id);
@@ -41,8 +41,6 @@ radv_build_triangle(inout vk_aabb bounds, VOID_REF dst_ptr, vk_bvh_geometry_data
          vertices.vertex[i] = transform * vertices.vertex[i];
    }
 
-   vk_ir_triangle_node node;
-
    bounds.min = vec3(INFINITY);
    bounds.max = vec3(-INFINITY);
 
@@ -56,6 +54,11 @@ radv_build_triangle(inout vk_aabb bounds, VOID_REF dst_ptr, vk_bvh_geometry_data
 
    node.triangle_id = global_id;
    node.geometry_id_and_flags = geom_data.geometry_id;
+
+   if (VK_BUILD_FLAG(VK_BUILD_FLAG_HAS_MICROMAPS)) {
+      node.opacity_addr = geom_data.micromap_addr;
+      node.opacity_index = vk_load_micromap_index(geom_data, global_id);
+   }
 
    if (gfx12)
       radv_encode_triangle_gfx12(dst_ptr, node);

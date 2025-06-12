@@ -204,6 +204,13 @@ encode_gfx12(uint32_t ir_leaf_node_size, REF(vk_ir_box_node) intermediate_intern
             switch (args.geometry_type) {
             case VK_GEOMETRY_TYPE_TRIANGLES_KHR: {
                vk_ir_triangle_node src_node = DEREF(REF(vk_ir_triangle_node)(OFFSET(args.intermediate_bvh, offset)));
+
+               if (VK_BUILD_FLAG(VK_BUILD_FLAG_HAS_MICROMAPS)) {
+                  VOID_REF micromap_addrs =
+                     OFFSET(args.output_base, args.output_bvh_offset + SIZEOF(radv_gfx12_box_node));
+                  DEREF(INDEX(uint64_t, micromap_addrs, dst_offset / 128)) = radv_encode_micromap_addr(src_node);
+               }
+
                radv_encode_triangle_gfx12(dst_leaf_addr, src_node);
                break;
             }

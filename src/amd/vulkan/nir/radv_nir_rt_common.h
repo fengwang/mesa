@@ -131,6 +131,8 @@ struct radv_ray_traversal_args {
 
    bool ignore_cull_mask;
 
+   bool has_opacity_micromap;
+
    radv_rt_stack_store_cb stack_store_cb;
    radv_rt_stack_load_cb stack_load_cb;
 

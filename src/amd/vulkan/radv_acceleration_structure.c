@@ -65,7 +65,8 @@ struct update_scratch_layout {
 };
 
 enum radv_encode_key_bits {
-   RADV_ENCODE_KEY_COMPACT = 1,
+   RADV_ENCODE_KEY_COMPACT = (1 << 0),
+   RADV_ENCODE_KEY_HAS_MICROMAPS = (1 << 1),
 };
 
 static void
@@ -142,6 +143,16 @@ radv_get_acceleration_structure_layout(struct radv_device *device,
 
    /* root node */
    offset += internal_node_size;
+
+   /* Micromaps addresses are indexed using [offset / 128] so the space we need to reserve depends on the leaf node
+    * count and itself.
+    *   x = x / 128 * 8 + leaf_node_count * 8 => x = (leaf_node_count * 8) / (1 - 8 / 128) = (leaf_node_count * 8) * 128 / 120
+    */
+   if (radv_use_bvh8(pdev) && (state->config.encode_key[0] & RADV_ENCODE_KEY_HAS_MICROMAPS)) {
+      uint64_t micromap_addrs_size = state->leaf_node_count * 8;
+      micromap_addrs_size = DIV_ROUND_UP(micromap_addrs_size * 128, 120);
+      offset += align(micromap_addrs_size, 128);
+   }
 
    accel_struct->leaf_nodes_offset = offset;
    offset += bvh_leaf_size * state->leaf_node_count;
@@ -396,6 +407,21 @@ radv_get_build_config(VkDevice _device, struct vk_acceleration_structure_build_s
    VK_FROM_HANDLE(radv_device, device, _device);
    struct radv_physical_device *pdev = radv_device_physical(device);
 
+   bool has_micromap = false;
+   for (uint32_t i = 0; i < state->build_info->geometryCount; i++) {
+      const VkAccelerationStructureGeometryKHR *geometry =
+         state->build_info->pGeometries ? &state->build_info->pGeometries[i] : state->build_info->ppGeometries[i];
+      if (geometry->geometryType != VK_GEOMETRY_TYPE_TRIANGLES_KHR)
+         break;
+
+      const VkAccelerationStructureTrianglesOpacityMicromapEXT *micromap_info = vk_find_struct_const(
+         geometry->geometry.triangles.pNext, ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT);
+      if (micromap_info) {
+         has_micromap = true;
+         break;
+      }
+   }
+
    uint32_t encode_key = 0;
    if (radv_use_bvh8(pdev))
       encode_key |= RADV_ENCODE_KEY_COMPACT;
@@ -403,12 +429,18 @@ radv_get_build_config(VkDevice _device, struct vk_acceleration_structure_build_s
    if (state->build_info->flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR)
       encode_key |= RADV_ENCODE_KEY_COMPACT;
 
+   if (has_micromap)
+      encode_key |= RADV_ENCODE_KEY_HAS_MICROMAPS;
+
    state->config.encode_key[0] = encode_key;
    state->config.encode_key[1] = encode_key;
 
    uint32_t update_key = 0;
    if (state->build_info->srcAccelerationStructure == state->build_info->dstAccelerationStructure)
       update_key |= RADV_BUILD_FLAG_UPDATE_IN_PLACE;
+
+   if (has_micromap)
+      update_key |= VK_BUILD_FLAG_HAS_MICROMAPS;
 
    state->config.update_key[0] = update_key;
 }
@@ -465,6 +497,8 @@ radv_build_flags(VkCommandBuffer commandBuffer, uint32_t key)
 
    if (key & RADV_ENCODE_KEY_COMPACT)
       flags |= RADV_BUILD_FLAG_COMPACT;
+   if (key & RADV_ENCODE_KEY_HAS_MICROMAPS)
+      flags |= VK_BUILD_FLAG_HAS_MICROMAPS;
    if (radv_use_bvh8(pdev))
       flags |= RADV_BUILD_FLAG_BVH8;
    /* gfx11 box intersection tests can return garbage with infs and non-standard box sorting */
@@ -489,7 +523,8 @@ radv_encode_bind_pipeline_gfx12(VkCommandBuffer commandBuffer,
                                 const struct vk_acceleration_structure_build_state *state)
 {
    radv_bvh_build_bind_pipeline(commandBuffer, RADV_META_OBJECT_KEY_BVH_ENCODE, encode_gfx12_spv,
-                                sizeof(encode_gfx12_spv), sizeof(struct encode_gfx12_args), 0);
+                                sizeof(encode_gfx12_spv), sizeof(struct encode_gfx12_args),
+                                radv_build_flags(commandBuffer, state->config.encode_key[0]));
 
    return VK_SUCCESS;
 }
@@ -745,15 +780,12 @@ radv_update_bind_pipeline(VkCommandBuffer commandBuffer, const struct vk_acceler
    if (radv_device_physical(device)->info.cp_sdma_ge_use_system_memory_scope)
       cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_INV_L2;
 
-   bool in_place = state->config.update_key[0] & RADV_BUILD_FLAG_UPDATE_IN_PLACE;
-   uint32_t flags = in_place ? RADV_BUILD_FLAG_UPDATE_IN_PLACE : 0;
-
    if (radv_use_bvh8(pdev)) {
       radv_bvh_build_bind_pipeline(commandBuffer, RADV_META_OBJECT_KEY_BVH_UPDATE, update_gfx12_spv,
-                                   sizeof(update_gfx12_spv), sizeof(struct update_args), flags);
+                                   sizeof(update_gfx12_spv), sizeof(struct update_args), state->config.update_key[0]);
    } else {
       radv_bvh_build_bind_pipeline(commandBuffer, RADV_META_OBJECT_KEY_BVH_UPDATE, update_spv, sizeof(update_spv),
-                                   sizeof(struct update_args), flags);
+                                   sizeof(struct update_args), state->config.update_key[0]);
    }
 }
 
