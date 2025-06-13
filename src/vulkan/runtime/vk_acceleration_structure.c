@@ -222,6 +222,9 @@ vk_acceleration_structure_build_state_init(struct vk_acceleration_structure_buil
 struct bvh_state {
    struct vk_acceleration_structure_build_state vk;
 
+   uint32_t leaf_flags;
+   bool leaf_nodes_written;
+
    uint32_t scratch_offset;
 
    uint32_t internal_node_count;
@@ -237,8 +240,6 @@ struct bvh_state {
 };
 
 struct bvh_batch_state {
-   bool any_updateable;
-   bool any_non_updateable;
    bool any_ploc;
    bool any_lbvh;
    bool any_update;
@@ -469,7 +470,7 @@ build_leaves(VkCommandBuffer commandBuffer,
              const VkAccelerationStructureBuildGeometryInfoKHR *pInfos,
              const VkAccelerationStructureBuildRangeInfoKHR *const *ppBuildRangeInfos,
              struct bvh_state *bvh_states,
-             bool updateable)
+             uint32_t leaf_flags)
 {
    VkPipeline pipeline;
    VkPipelineLayout layout;
@@ -491,8 +492,7 @@ build_leaves(VkCommandBuffer commandBuffer,
 
    VkResult result = vk_get_bvh_build_pipeline_spv(device, meta, VK_META_OBJECT_KEY_LEAF,
                                                    spirv, spirv_size, sizeof(struct leaf_args),
-                                                   args, updateable ? VK_BUILD_FLAG_ALWAYS_ACTIVE : 0,
-                                                   &pipeline);
+                                                   args, leaf_flags, &pipeline);
    if (result != VK_SUCCESS)
       return result;
 
@@ -513,7 +513,7 @@ build_leaves(VkCommandBuffer commandBuffer,
    for (uint32_t i = 0; i < infoCount; ++i) {
       if (bvh_states[i].vk.config.internal_type == VK_INTERNAL_BUILD_TYPE_UPDATE)
          continue;
-      if (bvh_states[i].vk.config.updateable != updateable)
+      if (bvh_states[i].leaf_flags != leaf_flags)
          continue;
 
       struct leaf_args leaf_consts = {
@@ -539,6 +539,8 @@ build_leaves(VkCommandBuffer commandBuffer,
 
          bvh_states[i].vk.leaf_node_count += build_range_info->primitiveCount;
       }
+
+      bvh_states[i].leaf_nodes_written = true;
    }
 
    if (args->emit_markers)
@@ -1038,9 +1040,7 @@ vk_cmd_build_acceleration_structures(VkCommandBuffer commandBuffer,
       bvh_states[i].vk.leaf_node_count = 0;
 
       if (bvh_states[i].vk.config.updateable)
-         batch_state.any_updateable = true;
-      else
-         batch_state.any_non_updateable = true;
+         bvh_states[i].leaf_flags |= VK_BUILD_FLAG_ALWAYS_ACTIVE;
 
       if (bvh_states[i].vk.config.internal_type == VK_INTERNAL_BUILD_TYPE_PLOC) {
          batch_state.any_ploc = true;
@@ -1092,22 +1092,24 @@ vk_cmd_build_acceleration_structures(VkCommandBuffer commandBuffer,
    if (batch_state.any_lbvh || batch_state.any_ploc) {
       VkResult result;
 
-      if (batch_state.any_non_updateable) {
-         result =
-            build_leaves(commandBuffer, device, meta, args, infoCount, pInfos,
-                         ppBuildRangeInfos, bvh_states, false);
+      while (true) {
+         bool progress = false;
+         uint32_t leaf_flags = 0;
+         for (uint32_t i = 0; i < infoCount; ++i) {
+            if (bvh_states[i].leaf_nodes_written)
+               continue;
 
-         if (result != VK_SUCCESS) {
-            free(bvh_states);
-            vk_command_buffer_set_error(cmd_buffer, result);
-            return;
+            progress = true;
+            leaf_flags = bvh_states[i].leaf_flags;
+            break;
          }
-      }
 
-      if (batch_state.any_updateable) {
+         if (!progress)
+            break;
+
          result =
             build_leaves(commandBuffer, device, meta, args, infoCount, pInfos,
-                         ppBuildRangeInfos, bvh_states, true);
+                         ppBuildRangeInfos, bvh_states, leaf_flags);
 
          if (result != VK_SUCCESS) {
             free(bvh_states);
