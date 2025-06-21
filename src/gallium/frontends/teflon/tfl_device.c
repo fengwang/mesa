@@ -3,16 +3,23 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
 #include "pipe-loader/pipe_loader.h"
 #include "pipe/p_context.h"
 #include "pipe/p_screen.h"
 #include "pipe/p_state.h"
 #include "util/format/u_format.h"
+#include "util/macros.h"
+#include "util/u_dynarray.h"
 #include "util/u_inlines.h"
 
 #include "tensorflow/lite/c/common.h"
 #include "tensorflow/lite/builtin_ops.h"
 #include "tensorflow/lite/core/c/builtin_op_data.h"
+#include "glsl_types.h"
+#include "nir_defines.h"
+#include "shader_enums.h"
 
 /* TODO: Move to TfLiteAsyncKernel for zero-copy of buffers */
 
@@ -328,27 +335,156 @@ dump_graph(struct pipe_tensor *tensors, unsigned tensor_count, struct pipe_ml_op
    teflon_debug("\n");
 }
 
-static void *
-partition_init(TfLiteContext *tf_context, const char *buffer, size_t length)
+static unsigned calculate_flat_size(const struct glsl_tensor_description *desc)
 {
-   const TfLiteDelegateParams *params = (const TfLiteDelegateParams *)buffer;
-   struct teflon_delegate *delegate = (struct teflon_delegate *)params->delegate;
-   struct pipe_context *context = delegate->context;
-   struct pipe_ml_operation operations[params->nodes_to_replace->size];
-   struct pipe_tensor tensors[tf_context->tensors_size];
-   long start = 0, end = 0;
+   unsigned size = glsl_base_type_bit_size(desc->element_type);
+   for (unsigned i = 0; i < desc->rank; ++i) {
+       size *= desc->dims[i];
+   }
+   return size / 8;
+};
 
-   memset(operations, 0, sizeof(operations));
-   memset(tensors, 0, sizeof(tensors));
+static void
+tflite_type_to_glsl(TfLiteType type, struct glsl_tensor_description *desc)
+{
+   switch(type) {
+      case kTfLiteUInt8:
+         desc->element_type = GLSL_TYPE_UINT8;
+         break;
+      case kTfLiteInt32:
+         desc->element_type = GLSL_TYPE_INT;
+         break;
+      default:
+         unreachable("Unsupported type.");
+   }
+}
 
-   if (unlikely(debug_get_option_debug_teflon() & TEFLON_DEBUG_VERBOSE)) {
-      struct timespec time;
-      clock_gettime(CLOCK_MONOTONIC, &time);
-      start = (long)time.tv_sec * 1000 + (long)time.tv_nsec / 1000000;
+static nir_def *
+tensor_to_nir(TfLiteContext *tf_context, nir_builder *b, const char *name, unsigned data_binding, TfLiteTensor *tensor, nir_def **tensors)
+{
+   if (tensors[data_binding] != NULL)
+      return tensors[data_binding];
+
+   struct glsl_tensor_description desc = {0};
+   tflite_type_to_glsl(tensor->type, &desc);
+   desc.rank = tensor->dims->size;
+
+   for (int out_dim = 0; out_dim < 4; out_dim++) {
+      int in_dim = tensor->dims->size - 4 + out_dim;
+      if (in_dim >= 0)
+         desc.dims[out_dim] = tensor->dims->data[in_dim];
+      else
+         desc.dims[out_dim] = 1;
    }
 
-   for (int i = 0; i < tf_context->tensors_size; i++)
-      fill_tensor(delegate, tf_context, &tensors[i], i);
+   desc.channels_last = true;
+
+   if (tensor->quantization.type == kTfLiteAffineQuantization) {
+      const TfLiteAffineQuantization *quant = (const TfLiteAffineQuantization *)tensor->quantization.params;
+      desc.scale = quant->scale->data[0];
+      desc.zero_point = quant->zero_point->data[0];
+   }
+
+   const struct glsl_type *glsl_type = glsl_tensor_type(&desc);
+   nir_variable *var = nir_variable_create(b->shader, nir_var_tensor, glsl_type, name);
+   var->data.binding = data_binding;
+   var->data.driver_location = data_binding;
+
+   nir_deref_instr *ssa_val = nir_build_deref_var(b, var);
+
+   tensors[data_binding] = &ssa_val->def;
+
+   return &ssa_val->def;
+}
+
+static nir_conv_padding
+padding_to_nir(TfLitePadding padding)
+{
+   switch (padding) {
+      case kTfLitePaddingSame:
+         return nir_conv_padding_same;
+      case kTfLitePaddingValid:
+         return nir_conv_padding_valid;
+      default:
+         unreachable("Unknown padding mode.");
+   }
+}
+
+static void
+convolution_to_nir(nir_builder *b, struct teflon_delegate *delegate, TfLiteContext *tf_context, TfLiteNode *node, TfLiteRegistration *node_registration, nir_def **tensors)
+{
+   nir_def *input_src = tensor_to_nir(tf_context, b, "input_feature_map", node->inputs->data[0], &tf_context->tensors[node->inputs->data[0]], tensors);
+   nir_def *weights_src = tensor_to_nir(tf_context, b, "weights", node->inputs->data[1], &tf_context->tensors[node->inputs->data[1]], tensors);
+   nir_def *bias_src = tensor_to_nir(tf_context, b, "bias", node->inputs->data[2], &tf_context->tensors[node->inputs->data[2]], tensors);
+   nir_def *output_src = tensor_to_nir(tf_context, b, "output_feature_map", node->outputs->data[0], &tf_context->tensors[node->outputs->data[0]], tensors);
+
+   if (node_registration->builtin_code == kTfLiteBuiltinConv2d) {
+      TfLiteConvParams* params = (TfLiteConvParams*)node->builtin_data;
+      nir_conv2d(b, input_src, weights_src, bias_src, output_src,
+         .stride_x = params->stride_width,
+         .stride_y = params->stride_height,
+         .dilation_x = params->dilation_width_factor,
+         .dilation_y = params->dilation_height_factor,
+         .padding = padding_to_nir(params->padding),
+         .depthwise = false,
+         );
+      } else if (node_registration->builtin_code == kTfLiteBuiltinDepthwiseConv2d) {
+         TfLiteDepthwiseConvParams* params = (TfLiteDepthwiseConvParams*)node->builtin_data;
+         nir_conv2d(b, input_src, weights_src, bias_src, output_src,
+            .stride_x = params->stride_width,
+            .stride_y = params->stride_height,
+            .dilation_x = params->dilation_width_factor,
+            .dilation_y = params->dilation_height_factor,
+            .padding = padding_to_nir(params->padding),
+            .depthwise = true,
+         );
+      }
+}
+
+static void
+add_to_nir(nir_builder *b, struct teflon_delegate *delegate, TfLiteContext *tf_context, TfLiteNode *node, TfLiteRegistration *node_registration, nir_def **tensors)
+{
+   nir_def *input_0_src = tensor_to_nir(tf_context, b, "input_feature_map_0", node->inputs->data[0], &tf_context->tensors[node->inputs->data[0]], tensors);
+   nir_def *input_1_src = tensor_to_nir(tf_context, b, "input_feature_map_1", node->inputs->data[1], &tf_context->tensors[node->inputs->data[1]], tensors);
+   nir_def *output_src = tensor_to_nir(tf_context, b, "output_feature_map", node->outputs->data[0], &tf_context->tensors[node->outputs->data[0]], tensors);
+
+   nir_tensor_add(b, input_0_src, input_1_src, output_src);
+}
+
+static void
+operation_to_nir(nir_builder *b, struct teflon_delegate *delegate, TfLiteContext *tf_context, TfLiteNode *node, TfLiteRegistration *node_registration, nir_def **tensors)
+{
+   switch(node_registration->builtin_code) {
+      case kTfLiteBuiltinConv2d:
+      case kTfLiteBuiltinDepthwiseConv2d:
+         convolution_to_nir(b, delegate, tf_context, node, node_registration, tensors);
+         break;
+      case kTfLiteBuiltinAdd:
+         add_to_nir(b, delegate, tf_context, node, node_registration, tensors);
+         break;
+      default:
+         unreachable("Unsupported operation");
+   }
+}
+
+static nir_shader *
+tflite_to_nir(TfLiteContext *tf_context, const TfLiteDelegateParams *params)
+{
+   struct teflon_delegate *delegate = (struct teflon_delegate *)params->delegate;
+   nir_def *tensors[tf_context->tensors_size];
+   nir_shader *shader;
+   nir_function_impl *impl;
+   nir_builder b;
+
+   memset(tensors, 0, sizeof(*tensors) * tf_context->tensors_size);
+
+   shader = nir_shader_create(NULL, MESA_SHADER_ML, NULL, NULL);
+   nir_function *func = nir_function_create(shader, "main");
+   func->is_entrypoint = true;
+   impl = nir_function_impl_create(func);
+   nir_function_set_impl(func, impl);
+
+   b = nir_builder_at(nir_after_impl(impl));
 
    for (int i = 0; i < params->nodes_to_replace->size; i++)
    {
@@ -358,16 +494,46 @@ partition_init(TfLiteContext *tf_context, const char *buffer, size_t length)
       tf_context->GetNodeAndRegistration(tf_context, node_index, &delegated_node,
                                          &delegated_node_registration);
 
-      fill_operation(delegate, tf_context, delegated_node, delegated_node_registration, &operations[i], tensors);
+      operation_to_nir(&b, delegate, tf_context, delegated_node, delegated_node_registration, tensors);
    }
 
+   return shader;
+}
+
+static void *
+partition_init(TfLiteContext *tf_context, const char *buffer, size_t length)
+{
+   const TfLiteDelegateParams *params = (const TfLiteDelegateParams *)buffer;
+   struct teflon_delegate *delegate = (struct teflon_delegate *)params->delegate;
+   struct pipe_context *context = delegate->context;
+   struct pipe_resource *resources[tf_context->tensors_size] = {};
+   long start = 0, end = 0;
+
+   if (unlikely(debug_get_option_debug_teflon() & TEFLON_DEBUG_VERBOSE)) {
+      struct timespec time;
+      clock_gettime(CLOCK_MONOTONIC, &time);
+      start = (long)time.tv_sec * 1000 + (long)time.tv_nsec / 1000000;
+   }
+
+   for (unsigned i = 0; i < tf_context->tensors_size; i++) {
+      TfLiteTensor tf_tensor = tf_context->tensors[i];
+      if (tf_tensor.data.data)
+         resources[i] = create_resource(context, tf_tensor);
+      else
+         resources[i] = NULL;
+   }
+
+   glsl_type_singleton_init_or_ref();
+
+   nir_shader *nir_program = tflite_to_nir(tf_context, params);
+
    if (debug_get_option_debug_teflon() & TEFLON_DEBUG_VERBOSE)
-      dump_graph(tensors, tf_context->tensors_size, operations, params->nodes_to_replace->size);
+      nir_print_shader(nir_program, stdout);
 
    struct pipe_ml_subgraph *subgraph;
-   subgraph = context->ml_subgraph_create(context,
-                                          operations,
-                                          params->nodes_to_replace->size);
+   subgraph = context->ml_subgraph_create(context, nir_program, resources, tf_context->tensors_size);
+
+   glsl_type_singleton_decref();
 
    struct teflon_subgraph *tsubgraph = calloc(1, sizeof(*tsubgraph));
    tsubgraph->base = subgraph;
@@ -394,6 +560,7 @@ partition_init(TfLiteContext *tf_context, const char *buffer, size_t length)
       teflon_debug("teflon: compiled graph, took %ld ms\n", (end - start));
    }
 
+   #if 0
    for (int i = 0; i < tf_context->tensors_size; i++) {
       free(tensors[i].scales);
       free(tensors[i].zero_points);
@@ -406,6 +573,7 @@ partition_init(TfLiteContext *tf_context, const char *buffer, size_t length)
 
    for (int i = 0; i < tf_context->tensors_size; i++)
       pipe_resource_reference(&tensors[i].resource, NULL);
+   #endif
 
    return tsubgraph;
 }

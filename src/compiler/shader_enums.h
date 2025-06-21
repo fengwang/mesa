@@ -80,8 +80,10 @@ typedef enum pipe_shader_type
    MESA_SHADER_INTERSECTION = 12,
    MESA_SHADER_CALLABLE     = 13,
 
+   MESA_SHADER_ML = 14,
+
    /* must be last so it doesn't affect the GL pipeline */
-   MESA_SHADER_KERNEL = 14,
+   MESA_SHADER_KERNEL = 15,
 } gl_shader_stage;
 
 static inline bool

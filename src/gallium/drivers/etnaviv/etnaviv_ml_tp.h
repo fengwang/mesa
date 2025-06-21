@@ -4,6 +4,16 @@
  */
 
 #include "etnaviv_ml.h"
+#include "nir.h"
+
+void
+etna_ml_lower_transpose_nir(struct etna_ml_subgraph *subgraph,
+                            nir_intrinsic_instr *intr,
+                            struct etna_operation *operation);
+void
+etna_ml_lower_reshuffle_nir(struct etna_ml_subgraph *subgraph,
+                            nir_intrinsic_instr *intr,
+                            struct etna_operation *operation);
 
 void
 etna_ml_lower_transpose(struct etna_ml_subgraph *subgraph,

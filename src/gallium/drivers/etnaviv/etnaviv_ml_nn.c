@@ -11,6 +11,9 @@
 #include "etnaviv_debug.h"
 #include "etnaviv_emit.h"
 #include "etnaviv_ml.h"
+#include "nir.h"
+#include "nir_intrinsics.h"
+#include "nir_intrinsics_indices.h"
 #include "etnaviv_ml_nn.h"
 
 #define ETNA_NN_INT8 0
@@ -438,10 +441,10 @@ subsample(uint8_t *map_in, unsigned in_width, unsigned in_height, unsigned in_de
       }
 }
 
-/* TODO: Do the reshaping in the TP units, for big enough buffers */
 static void
 reshape(uint8_t *input, uint8_t *output, unsigned stride, int in_zp, unsigned dims_in[4], unsigned dims_out[4])
 {
+   ML_DBG("stride %d - %d %d %d %d - %d %d %d %d\n", stride, dims_in[0], dims_in[1], dims_in[2], dims_in[3], dims_out[0], dims_out[1], dims_out[2], dims_out[3]);
    for (unsigned out_channel = 0; out_channel < dims_in[0]; out_channel++) {
       void *map_in = input + out_channel * dims_in[1] * dims_in[2] * dims_in[3];
       void *map_out = output + out_channel * dims_out[1] * dims_out[2] * dims_out[3];
@@ -469,10 +472,10 @@ strided_to_normal(struct etna_ml_subgraph *subgraph, struct etna_operation *oper
    uint8_t *output;
 
    /* The hardware doesn't support strides natively, so we "lower" them as
-      * described in this paper:
-      *
-      * "Take it in your stride: Do we need striding in CNNs?" https://arxiv.org/abs/1712.02502
-      */
+    * described in this paper:
+    *
+    * "Take it in your stride: Do we need striding in CNNs?" https://arxiv.org/abs/1712.02502
+    */
 
    /* TODO: Support more strides */
    assert(operation->stride == 2);
@@ -480,11 +483,7 @@ strided_to_normal(struct etna_ml_subgraph *subgraph, struct etna_operation *oper
    unsigned wdims_in[4] = {operation->output_channels,
                            operation->weight_width,
                            operation->weight_height,
-                           operation->input_channels};
-
-   operation->input_channels = operation->input_channels * operation->stride * operation->stride;
-   operation->input_width = DIV_ROUND_UP(operation->input_width, operation->stride);
-   operation->input_height = DIV_ROUND_UP(operation->input_height, operation->stride);
+                           operation->input_channels / operation->stride / operation->stride};
 
    if (operation->padding_same) {
       if (operation->weight_width == 5) {
@@ -513,50 +512,235 @@ strided_to_normal(struct etna_ml_subgraph *subgraph, struct etna_operation *oper
 
 static bool
 calc_pooling_first_pixel(struct etna_ml_subgraph *subgraph,
-                         const struct pipe_ml_operation *poperation)
+                         struct etna_operation *operation)
 {
    struct pipe_context *context = subgraph->base.context;
    unsigned nn_core_version = etna_context(context)->screen->specs.nn_core_version;
-   unsigned input_width = poperation->input_tensors[0]->dims[1];
-   unsigned input_channels = poperation->input_tensors[0]->dims[3];
+   unsigned input_width = operation->input_width;
+   unsigned input_channels = operation->input_channels;
 
-   if (poperation->conv.stride_x == 1)
+   if (operation->stride == 1)
       return false;
 
-   if (poperation->conv.depthwise)
+   if (operation->depthwise)
       return true;
 
    if (nn_core_version < 8) {
-      if (poperation->conv.pointwise)
+      if (operation->pointwise)
          return true;
    } else {
-      if (poperation->conv.pointwise && input_width >= 3 && input_channels > 1)
+      if (operation->pointwise && input_width >= 3 && input_channels > 1)
          return true;
 
-      if (poperation->conv.pointwise && poperation->conv.padding_same)
+      if (operation->pointwise && operation->padding_same)
          return true;
    }
 
    return false;
 }
 
-static inline uint8_t
-etna_tensor_zero_point(struct pipe_tensor *tensor)
+void
+etna_ml_lower_convolution_nir(struct etna_ml_subgraph *subgraph,
+                              nir_intrinsic_instr *intr,
+                              struct etna_operation *operation)
 {
-   if (tensor->is_signed) {
-      /*
-       * Since the hardware only supports unsigned 8-bit integers, signed
-       * tensors are shifted from the -128..127 range to 0..255 by adding 128
-       * when uploading and subtracting 128 when downloading the tensor.
-       * Tensor zero point and weight coefficients have to be adapted to
-       * account for this.
-       */
-      assert(tensor->zero_point >= -128 && tensor->zero_point <= 127);
-      return tensor->zero_point + 128;
-   } else {
-      assert(tensor->zero_point >= 0 && tensor->zero_point <= 255);
-      return tensor->zero_point;
+   struct pipe_context *context = subgraph->base.context;
+   struct etna_context *ctx = etna_context(context);
+   unsigned nn_core_version = ctx->screen->specs.nn_core_version;
+   const struct glsl_tensor_description *input_desc = etna_ml_get_tensor_desc(intr->src[0].ssa);
+   const struct glsl_tensor_description *weights_desc = etna_ml_get_tensor_desc(intr->src[1].ssa);
+   const struct glsl_tensor_description *output_desc = etna_ml_get_tensor_desc(intr->src[3].ssa);
+
+   /* TODO: Support stride_x != stride_y */
+   assert(nir_intrinsic_stride_x(intr) == nir_intrinsic_stride_y(intr));
+   assert(intr->intrinsic == nir_intrinsic_conv2d);
+
+   /* Input should be in NCHW (channel-first) */
+   assert(!input_desc->channels_last || input_desc->dims[3] == 1);
+
+   operation->type = ETNA_JOB_TYPE_NN;
+   operation->addition = false;
+   operation->depthwise = nir_intrinsic_depthwise(intr);
+   //operation->pointwise = poperation->conv.pointwise;
+   //operation->relu = poperation->conv.relu;
+   operation->padding_same = nir_intrinsic_padding(intr) == nir_conv_padding_same;
+   operation->stride = nir_intrinsic_stride_x(intr);
+
+   operation->input_count = 1;
+   operation->input_width = input_desc->dims[1];
+   operation->input_height = input_desc->dims[2];
+   operation->input_channels = input_desc->dims[3];
+   operation->input_zero_point = etna_ml_zero_point(intr->src[0].ssa);
+   operation->input_scale = input_desc->scale;
+   operation->input_tensors[0] = nir_src_to_tensor_idx(&intr->src[0]);
+
+   operation->pooling_first_pixel = calc_pooling_first_pixel(subgraph, operation);
+
+   operation->output_count = 1;
+   operation->output_width = output_desc->dims[1];
+   operation->output_height = output_desc->dims[2];
+   operation->output_channels = output_desc->dims[3];
+   operation->output_zero_point = etna_ml_zero_point(intr->src[3].ssa);
+   operation->output_scale = output_desc->scale;
+   operation->output_tensors[0] = nir_src_to_tensor_idx(&intr->src[3]);
+
+   pipe_resource_reference(&operation->weight_tensor, nir_src_to_resource(subgraph, &intr->src[1]));
+   operation->weight_width = weights_desc->dims[1];
+   operation->weight_height = weights_desc->dims[2];
+   operation->weight_zero_point = etna_ml_zero_point(intr->src[1].ssa);
+   operation->weight_scale = weights_desc->scale;
+   operation->weight_signed = etna_ml_tensor_is_signed(intr->src[1].ssa);
+
+   pipe_resource_reference(&operation->bias_tensor, nir_src_to_resource(subgraph, &intr->src[2]));
+
+   if (operation->pointwise && operation->input_channels == 1)
+      pointwise_to_2x2(subgraph, operation);
+
+   if (operation->depthwise) {
+      if (nn_core_version < 8) {
+         if (operation->output_channels > 1 || operation->stride > 1) {
+            if (operation->input_width < 8 && operation->input_width > 2)
+               operation->pooling_first_pixel = false;
+            expand_depthwise(subgraph, operation);
+         }
+      } else if (operation->output_channels > 1) {
+         reorder_for_hw_depthwise(subgraph, operation);
+      }
    }
+
+   if (operation->stride > 1 && !operation->pooling_first_pixel)
+      strided_to_normal(subgraph, operation);  /* This will already transpose if input_channels > 1 */
+   else if (operation->input_channels > 1)
+      transpose(subgraph, operation);
+
+   operation->input_tensor_sizes[0] = operation->input_width *
+                                      operation->input_height *
+                                      operation->input_channels;
+   ML_DBG("operation->input_tensor_sizes[0] %d\n", operation->input_tensor_sizes[0]);
+
+   operation->output_tensor_sizes[0] = operation->output_width *
+                                       operation->output_height *
+                                       operation->output_channels;
+}
+
+void
+etna_ml_lower_add_nir(struct etna_ml_subgraph *subgraph,
+                      nir_intrinsic_instr *intr,
+                      struct etna_operation *operation)
+{
+   struct pipe_context *context = subgraph->base.context;
+   unsigned max_input_dim = (1 << 13) - 1;  /* in_image_x_size is 13 bits long */
+   const struct glsl_tensor_description *input_1_desc = etna_ml_get_tensor_desc(intr->src[0].ssa);
+   const struct glsl_tensor_description *input_2_desc = etna_ml_get_tensor_desc(intr->src[1].ssa);
+   const struct glsl_tensor_description *output_desc = etna_ml_get_tensor_desc(intr->src[2].ssa);
+
+   assert(intr->intrinsic == nir_intrinsic_tensor_add);
+
+   operation->type = ETNA_JOB_TYPE_NN;
+   operation->addition = false;
+   operation->depthwise = false;
+   operation->pointwise = false;
+   operation->pooling_first_pixel = false;
+   operation->padding_same = false;
+   operation->stride = 1;
+
+   unsigned input_width = input_1_desc->dims[1];
+   unsigned input_height = input_1_desc->dims[2];
+   unsigned input_channels = input_1_desc->dims[3];;
+
+   operation->input_count = 2;
+   if (input_width % 2 == 0 &&
+       input_height * input_channels <= max_input_dim) {
+      operation->input_width = 4;
+      operation->input_height = input_height * input_channels;
+      operation->input_channels = (input_width * 2) / 4;
+
+      operation->output_width = 1;
+      operation->output_height = output_desc->dims[2] * output_desc->dims[3];
+      operation->output_channels = output_desc->dims[1];
+
+      operation->weight_width = 1;
+      operation->weight_height = operation->input_width;
+   } else if (input_channels % 3 == 0 &&
+              input_height * input_width <= max_input_dim) {
+      operation->input_width = 3;
+      operation->input_height = input_height * input_width;
+      operation->input_channels = (input_channels * 2) / 3;
+
+      operation->output_width = 1;
+      operation->output_height = output_desc->dims[1] * output_desc->dims[2];
+      operation->output_channels = output_desc->dims[3];
+
+      operation->weight_width = 1;
+      operation->weight_height = operation->input_width;
+   } else {
+      operation->input_width = input_width;
+      operation->input_height = input_height;
+      operation->input_channels = (input_channels * 2) / 1;
+
+      operation->output_width = input_width;
+      operation->output_height = input_height;
+      operation->output_channels = input_channels;
+
+      operation->weight_width = 1;
+      operation->weight_height = 1;
+   }
+
+   operation->input_zero_point = etna_ml_zero_point(intr->src[0].ssa);
+   operation->input_scale = input_1_desc->scale;
+
+   operation->input_tensors[0] = nir_src_to_tensor_idx(&intr->src[0]);
+   operation->input_tensor_sizes[0] = operation->input_width *
+                                      operation->input_height *
+                                      operation->input_channels /
+                                      2;
+
+   operation->input_tensors[1] = nir_src_to_tensor_idx(&intr->src[1]);
+   operation->input_tensor_sizes[1] = operation->input_width *
+                                      operation->input_height *
+                                      operation->input_channels /
+                                      2;
+
+   operation->output_count = 1;
+   operation->output_zero_point = etna_ml_zero_point(intr->src[2].ssa);
+   operation->output_scale = output_desc->scale;
+
+   operation->output_tensors[0] = nir_src_to_tensor_idx(&intr->src[2]);
+   operation->output_tensor_sizes[0] = operation->output_width *
+                                       operation->output_height *
+                                       operation->output_channels;
+
+   float min = 1.0 * (input_2_desc->scale / input_1_desc->scale);
+   float max = 1.0;
+
+   calc_quant_params(min, max, &operation->weight_scale, &operation->weight_zero_point);
+
+   unsigned kernel_size = operation->output_channels * operation->weight_width * operation->weight_height * operation->input_channels;
+   operation->weight_tensor = etna_ml_create_resource(context, kernel_size);
+   uint8_t (*weight_map) = map_resource(operation->weight_tensor);
+
+   uint8_t first_weight = round(max / operation->weight_scale) + operation->weight_zero_point;
+   uint8_t second_weight = round(min / operation->weight_scale);
+   for(unsigned i = 0; i < kernel_size; i++) {
+      if (i % (operation->weight_width * operation->weight_height * operation->input_channels + 1) == 0)
+         weight_map[i] = first_weight;
+      else if (i % (operation->weight_width * operation->weight_height * operation->input_channels + 1) == operation->output_channels)
+         weight_map[i] = second_weight;
+      else
+         weight_map[i] = operation->weight_zero_point;
+   }
+
+   operation->bias_tensor = etna_ml_create_resource(context, 4 * operation->output_channels);
+   uint32_t *bias_map = map_resource(operation->bias_tensor);
+   uint8_t input_zero_point_1 = etna_ml_zero_point(intr->src[0].ssa);
+   uint8_t input_zero_point_2 = etna_ml_zero_point(intr->src[1].ssa);
+   int zero_point_diff = input_zero_point_1 - input_zero_point_2;
+   double scale_factor = input_1_desc->scale * operation->weight_scale;
+   double bias_scale = input_2_desc->scale / scale_factor;
+
+   int bias = zero_point_diff * round(bias_scale);
+   for(unsigned oc = 0; oc < operation->output_channels; oc++)
+      bias_map[oc] = bias;
 }
 
 void
@@ -564,6 +748,7 @@ etna_ml_lower_convolution(struct etna_ml_subgraph *subgraph,
                           const struct pipe_ml_operation *poperation,
                           struct etna_operation *operation)
 {
+   #if 0
    struct pipe_context *context = subgraph->base.context;
    struct etna_context *ctx = etna_context(context);
    unsigned nn_core_version = ctx->screen->specs.nn_core_version;
@@ -585,20 +770,20 @@ etna_ml_lower_convolution(struct etna_ml_subgraph *subgraph,
    operation->input_width = poperation->input_tensors[0]->dims[1];
    operation->input_height = poperation->input_tensors[0]->dims[2];
    operation->input_channels = poperation->input_tensors[0]->dims[3];
-   operation->input_zero_point = etna_tensor_zero_point(poperation->input_tensors[0]);
+   operation->input_zero_point = etna_ml_zero_point(poperation->input_tensors[0]);
    operation->input_scale = poperation->input_tensors[0]->scale;
 
    operation->output_count = 1;
    operation->output_width = poperation->output_tensors[0]->dims[1];
    operation->output_height = poperation->output_tensors[0]->dims[2];
    operation->output_channels = poperation->output_tensors[0]->dims[3];
-   operation->output_zero_point = etna_tensor_zero_point(poperation->output_tensors[0]);
+   operation->output_zero_point = etna_ml_zero_point(poperation->output_tensors[0]);
    operation->output_scale = poperation->output_tensors[0]->scale;
 
    pipe_resource_reference(&operation->weight_tensor, poperation->conv.weight_tensor->resource);
    operation->weight_width = poperation->conv.weight_tensor->dims[1];
    operation->weight_height = poperation->conv.weight_tensor->dims[2];
-   operation->weight_zero_point = etna_tensor_zero_point(poperation->conv.weight_tensor);
+   operation->weight_zero_point = etna_ml_zero_point(poperation->conv.weight_tensor);
    operation->weight_scale = poperation->conv.weight_tensor->scale;
    operation->weight_signed = poperation->conv.weight_tensor->is_signed;
 
@@ -652,6 +837,7 @@ etna_ml_lower_convolution(struct etna_ml_subgraph *subgraph,
       if (nn_core_version >= 8 && poperation->conv.depthwise)
          operation->input_channels = 1;
    }
+   #endif
 }
 
 static float
@@ -697,59 +883,59 @@ etna_ml_lower_add_v7(struct etna_ml_subgraph *subgraph,
                      const struct pipe_ml_operation *poperation,
                      struct etna_operation *operation)
 {
-   struct pipe_context *context = subgraph->base.context;
+   // struct pipe_context *context = subgraph->base.context;
 
-   assert(poperation->type == PIPE_ML_OPERATION_TYPE_ADD);
+   // assert(poperation->type == PIPE_ML_OPERATION_TYPE_ADD);
 
-   operation->type = ETNA_JOB_TYPE_NN;
-   operation->addition = true;
-   operation->depthwise = false;
-   operation->pointwise = false;
-   operation->pooling_first_pixel = false;
-   operation->padding_same = false;
-   operation->stride = 1;
+   // operation->type = ETNA_JOB_TYPE_NN;
+   // operation->addition = true;
+   // operation->depthwise = false;
+   // operation->pointwise = false;
+   // operation->pooling_first_pixel = false;
+   // operation->padding_same = false;
+   // operation->stride = 1;
 
-   operation->input_count = 2;
-   operation->input_width = poperation->input_tensors[0]->dims[1];
-   operation->input_height = poperation->input_tensors[0]->dims[2];
-   operation->input_channels = poperation->input_tensors[0]->dims[3];
-   operation->input_zero_point = etna_tensor_zero_point(poperation->input_tensors[0]);
-   operation->input_scale = poperation->input_tensors[0]->scale;
+   // operation->input_count = 2;
+   // operation->input_width = poperation->input_tensors[0]->dims[1];
+   // operation->input_height = poperation->input_tensors[0]->dims[2];
+   // operation->input_channels = poperation->input_tensors[0]->dims[3];
+   // operation->input_zero_point = etna_ml_zero_point(poperation->input_tensors[0]);
+   // operation->input_scale = poperation->input_tensors[0]->scale;
 
-   operation->input_tensor_sizes[0] = operation->input_width *
-                                      operation->input_height *
-                                      operation->input_channels;
-   operation->input_tensor_sizes[1] = operation->input_width *
-                                      operation->input_height *
-                                      operation->input_channels;
+   // operation->input_tensor_sizes[0] = operation->input_width *
+   //                                    operation->input_height *
+   //                                    operation->input_channels;
+   // operation->input_tensor_sizes[1] = operation->input_width *
+   //                                    operation->input_height *
+   //                                    operation->input_channels;
 
-   operation->output_count = 1;
-   operation->output_width = poperation->output_tensors[0]->dims[1];
-   operation->output_height = poperation->output_tensors[0]->dims[2];
-   operation->output_channels = poperation->output_tensors[0]->dims[3];
-   operation->output_zero_point = etna_tensor_zero_point(poperation->output_tensors[0]);
-   operation->output_scale = poperation->output_tensors[0]->scale;
+   // operation->output_count = 1;
+   // operation->output_width = poperation->output_tensors[0]->dims[1];
+   // operation->output_height = poperation->output_tensors[0]->dims[2];
+   // operation->output_channels = poperation->output_tensors[0]->dims[3];
+   // operation->output_zero_point = etna_ml_zero_point(poperation->output_tensors[0]);
+   // operation->output_scale = poperation->output_tensors[0]->scale;
 
-   operation->output_tensor_sizes[0] = operation->output_width *
-                                       operation->output_height *
-                                       operation->output_channels;
+   // operation->output_tensor_sizes[0] = operation->output_width *
+   //                                     operation->output_height *
+   //                                     operation->output_channels;
 
-   operation->weight_tensor = etna_ml_create_resource(context, 8);
-   operation->weight_width = 2;
-   operation->weight_height = 2;
-   operation->weight_zero_point = 0x0;
-   operation->weight_scale = compute_weight_scale_add(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale);
-   operation->weight_signed = false;
-   operation->addition_offset = compute_addition_offset(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale, operation->weight_scale);
+   // operation->weight_tensor = etna_ml_create_resource(context, 8);
+   // operation->weight_width = 2;
+   // operation->weight_height = 2;
+   // operation->weight_zero_point = 0x0;
+   // operation->weight_scale = compute_weight_scale_add(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale);
+   // operation->weight_signed = false;
+   // operation->addition_offset = compute_addition_offset(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale, operation->weight_scale);
 
-   uint8_t *weight_map = map_resource(operation->weight_tensor);
-   weight_map[0] = compute_weight_add(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale, operation->weight_scale);
+   // uint8_t *weight_map = map_resource(operation->weight_tensor);
+   // weight_map[0] = compute_weight_add(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale, operation->weight_scale);
 
-   operation->bias_tensor = etna_ml_create_resource(context, 4);
-   int32_t *bias_map = map_resource(operation->bias_tensor);
-   bias_map[0] = compute_bias_add(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale,
-                                  poperation->input_tensors[1]->zero_point, poperation->input_tensors[0]->zero_point,
-                                  operation->weight_scale);
+   // operation->bias_tensor = etna_ml_create_resource(context, 4);
+   // int32_t *bias_map = map_resource(operation->bias_tensor);
+   // bias_map[0] = compute_bias_add(poperation->input_tensors[1]->scale, poperation->input_tensors[0]->scale,
+   //                                poperation->input_tensors[1]->zero_point, poperation->input_tensors[0]->zero_point,
+   //                                operation->weight_scale);
 }
 
 static void
@@ -757,113 +943,113 @@ etna_ml_lower_add_v8(struct etna_ml_subgraph *subgraph,
                      const struct pipe_ml_operation *poperation,
                      struct etna_operation *operation)
 {
-   struct pipe_context *context = subgraph->base.context;
-   unsigned max_input_dim = (1 << 13) - 1;  /* in_image_x_size is 13 bits long */
+   // struct pipe_context *context = subgraph->base.context;
+   // unsigned max_input_dim = (1 << 13) - 1;  /* in_image_x_size is 13 bits long */
 
-   assert(poperation->type == PIPE_ML_OPERATION_TYPE_ADD);
+   // assert(poperation->type == PIPE_ML_OPERATION_TYPE_ADD);
 
-   operation->type = ETNA_JOB_TYPE_NN;
-   operation->addition = false;
-   operation->depthwise = false;
-   operation->pointwise = false;
-   operation->pooling_first_pixel = false;
-   operation->padding_same = false;
-   operation->stride = 1;
+   // operation->type = ETNA_JOB_TYPE_NN;
+   // operation->addition = false;
+   // operation->depthwise = false;
+   // operation->pointwise = false;
+   // operation->pooling_first_pixel = false;
+   // operation->padding_same = false;
+   // operation->stride = 1;
 
-   unsigned input_width = poperation->input_tensors[0]->dims[1];
-   unsigned input_height = poperation->input_tensors[0]->dims[2];
-   unsigned input_channels = poperation->input_tensors[0]->dims[3];
+   // unsigned input_width = poperation->input_tensors[0]->dims[1];
+   // unsigned input_height = poperation->input_tensors[0]->dims[2];
+   // unsigned input_channels = poperation->input_tensors[0]->dims[3];
 
-   operation->input_count = 2;
-   if (input_width % 2 == 0 &&
-       input_height * input_channels <= max_input_dim) {
-      operation->input_width = 4;
-      operation->input_height = input_height * input_channels;
-      operation->input_channels = (input_width * 2) / 4;
+   // operation->input_count = 2;
+   // if (input_width % 2 == 0 &&
+   //     input_height * input_channels <= max_input_dim) {
+   //    operation->input_width = 4;
+   //    operation->input_height = input_height * input_channels;
+   //    operation->input_channels = (input_width * 2) / 4;
 
-      operation->output_width = 1;
-      operation->output_height = poperation->output_tensors[0]->dims[2] * poperation->output_tensors[0]->dims[3];
-      operation->output_channels = poperation->output_tensors[0]->dims[1];
+   //    operation->output_width = 1;
+   //    operation->output_height = poperation->output_tensors[0]->dims[2] * poperation->output_tensors[0]->dims[3];
+   //    operation->output_channels = poperation->output_tensors[0]->dims[1];
 
-      operation->weight_width = 1;
-      operation->weight_height = operation->input_width;
-   } else if (input_channels % 3 == 0 &&
-              input_height * input_width <= max_input_dim) {
-      operation->input_width = 3;
-      operation->input_height = input_height * input_width;
-      operation->input_channels = (input_channels * 2) / 3;
+   //    operation->weight_width = 1;
+   //    operation->weight_height = operation->input_width;
+   // } else if (input_channels % 3 == 0 &&
+   //            input_height * input_width <= max_input_dim) {
+   //    operation->input_width = 3;
+   //    operation->input_height = input_height * input_width;
+   //    operation->input_channels = (input_channels * 2) / 3;
 
-      operation->output_width = 1;
-      operation->output_height = poperation->output_tensors[0]->dims[1] * poperation->output_tensors[0]->dims[2];
-      operation->output_channels = poperation->output_tensors[0]->dims[3];
+   //    operation->output_width = 1;
+   //    operation->output_height = poperation->output_tensors[0]->dims[1] * poperation->output_tensors[0]->dims[2];
+   //    operation->output_channels = poperation->output_tensors[0]->dims[3];
 
-      operation->weight_width = 1;
-      operation->weight_height = operation->input_width;
-   } else {
-      operation->input_width = input_width;
-      operation->input_height = input_height;
-      operation->input_channels = (input_channels * 2) / 1;
+   //    operation->weight_width = 1;
+   //    operation->weight_height = operation->input_width;
+   // } else {
+   //    operation->input_width = input_width;
+   //    operation->input_height = input_height;
+   //    operation->input_channels = (input_channels * 2) / 1;
 
-      operation->output_width = input_width;
-      operation->output_height = input_height;
-      operation->output_channels = input_channels;
+   //    operation->output_width = input_width;
+   //    operation->output_height = input_height;
+   //    operation->output_channels = input_channels;
 
-      operation->weight_width = 1;
-      operation->weight_height = 1;
-   }
+   //    operation->weight_width = 1;
+   //    operation->weight_height = 1;
+   // }
 
-   operation->input_zero_point = etna_tensor_zero_point(poperation->input_tensors[0]);
-   operation->input_scale = poperation->input_tensors[0]->scale;
+   // operation->input_zero_point = etna_ml_zero_point(poperation->input_tensors[0]);
+   // operation->input_scale = poperation->input_tensors[0]->scale;
 
-   operation->input_tensor_sizes[0] = operation->input_width *
-                                       operation->input_height *
-                                       operation->input_channels /
-                                       2;
+   // operation->input_tensor_sizes[0] = operation->input_width *
+   //                                     operation->input_height *
+   //                                     operation->input_channels /
+   //                                     2;
 
-   operation->input_tensor_sizes[1] = operation->input_width *
-                                       operation->input_height *
-                                       operation->input_channels /
-                                       2;
+   // operation->input_tensor_sizes[1] = operation->input_width *
+   //                                     operation->input_height *
+   //                                     operation->input_channels /
+   //                                     2;
 
-   operation->output_count = 1;
-   operation->output_zero_point = etna_tensor_zero_point(poperation->output_tensors[0]);
-   operation->output_scale = poperation->output_tensors[0]->scale;
+   // operation->output_count = 1;
+   // operation->output_zero_point = etna_ml_zero_point(poperation->output_tensors[0]);
+   // operation->output_scale = poperation->output_tensors[0]->scale;
 
-   operation->output_tensor_sizes[0] = operation->output_width *
-                                       operation->output_height *
-                                       operation->output_channels;
+   // operation->output_tensor_sizes[0] = operation->output_width *
+   //                                     operation->output_height *
+   //                                     operation->output_channels;
 
-   float min = 1.0 * (poperation->input_tensors[1]->scale / poperation->input_tensors[0]->scale);
-   float max = 1.0;
+   // float min = 1.0 * (poperation->input_tensors[1]->scale / poperation->input_tensors[0]->scale);
+   // float max = 1.0;
 
-   calc_quant_params(min, max, &operation->weight_scale, &operation->weight_zero_point);
+   // calc_quant_params(min, max, &operation->weight_scale, &operation->weight_zero_point);
 
-   unsigned kernel_size = operation->output_channels * operation->weight_width * operation->weight_height * operation->input_channels;
-   operation->weight_tensor = etna_ml_create_resource(context, kernel_size);
-   uint8_t (*weight_map) = map_resource(operation->weight_tensor);
+   // unsigned kernel_size = operation->output_channels * operation->weight_width * operation->weight_height * operation->input_channels;
+   // operation->weight_tensor = etna_ml_create_resource(context, kernel_size);
+   // uint8_t (*weight_map) = map_resource(operation->weight_tensor);
 
-   uint8_t first_weight = round(max / operation->weight_scale) + operation->weight_zero_point;
-   uint8_t second_weight = round(min / operation->weight_scale);
-   for(unsigned i = 0; i < kernel_size; i++) {
-      if (i % (operation->weight_width * operation->weight_height * operation->input_channels + 1) == 0)
-         weight_map[i] = first_weight;
-      else if (i % (operation->weight_width * operation->weight_height * operation->input_channels + 1) == operation->output_channels)
-         weight_map[i] = second_weight;
-      else
-         weight_map[i] = operation->weight_zero_point;
-   }
+   // uint8_t first_weight = round(max / operation->weight_scale) + operation->weight_zero_point;
+   // uint8_t second_weight = round(min / operation->weight_scale);
+   // for(unsigned i = 0; i < kernel_size; i++) {
+   //    if (i % (operation->weight_width * operation->weight_height * operation->input_channels + 1) == 0)
+   //       weight_map[i] = first_weight;
+   //    else if (i % (operation->weight_width * operation->weight_height * operation->input_channels + 1) == operation->output_channels)
+   //       weight_map[i] = second_weight;
+   //    else
+   //       weight_map[i] = operation->weight_zero_point;
+   // }
 
-   operation->bias_tensor = etna_ml_create_resource(context, 4 * operation->output_channels);
-   uint32_t *bias_map = map_resource(operation->bias_tensor);
-   uint8_t input_zero_point_1 = etna_tensor_zero_point(poperation->input_tensors[0]);
-   uint8_t input_zero_point_2 = etna_tensor_zero_point(poperation->input_tensors[1]);
-   int zero_point_diff = input_zero_point_1 - input_zero_point_2;
-   double scale_factor = poperation->input_tensors[0]->scale * operation->weight_scale;
-   double bias_scale = poperation->input_tensors[1]->scale / scale_factor;
+   // operation->bias_tensor = etna_ml_create_resource(context, 4 * operation->output_channels);
+   // uint32_t *bias_map = map_resource(operation->bias_tensor);
+   // uint8_t input_zero_point_1 = etna_ml_zero_point(poperation->input_tensors[0]);
+   // uint8_t input_zero_point_2 = etna_ml_zero_point(poperation->input_tensors[1]);
+   // int zero_point_diff = input_zero_point_1 - input_zero_point_2;
+   // double scale_factor = poperation->input_tensors[0]->scale * operation->weight_scale;
+   // double bias_scale = poperation->input_tensors[1]->scale / scale_factor;
 
-   int bias = zero_point_diff * round(bias_scale);
-   for(unsigned oc = 0; oc < operation->output_channels; oc++)
-      bias_map[oc] = bias;
+   // int bias = zero_point_diff * round(bias_scale);
+   // for(unsigned oc = 0; oc < operation->output_channels; oc++)
+   //    bias_map[oc] = bias;
 }
 
 void
@@ -886,45 +1072,45 @@ etna_ml_lower_fully_connected(struct etna_ml_subgraph *subgraph,
                               const struct pipe_ml_operation *poperation,
                               struct etna_operation *operation)
 {
-   assert(poperation->type == PIPE_ML_OPERATION_TYPE_FULLY_CONNECTED);
+   // assert(poperation->type == PIPE_ML_OPERATION_TYPE_FULLY_CONNECTED);
 
-   operation->type = ETNA_JOB_TYPE_NN;
-   operation->addition = false;
-   operation->depthwise = false;
-   operation->pointwise = false;
-   operation->fully_connected = true;
-   operation->pooling_first_pixel = false;
-   operation->padding_same = false;
-   operation->stride = 1;
+   // operation->type = ETNA_JOB_TYPE_NN;
+   // operation->addition = false;
+   // operation->depthwise = false;
+   // operation->pointwise = false;
+   // operation->fully_connected = true;
+   // operation->pooling_first_pixel = false;
+   // operation->padding_same = false;
+   // operation->stride = 1;
 
-   operation->input_count = 1;
-   operation->input_width = poperation->input_tensors[0]->dims[3];
-   operation->input_height = 1;
-   operation->input_channels = 1;
-   operation->input_zero_point = etna_tensor_zero_point(poperation->input_tensors[0]);
-   operation->input_scale = poperation->input_tensors[0]->scale;
-   operation->input_tensor_sizes[0] = operation->input_width *
-                                      operation->input_height *
-                                      operation->input_channels;
+   // operation->input_count = 1;
+   // operation->input_width = poperation->input_tensors[0]->dims[3];
+   // operation->input_height = 1;
+   // operation->input_channels = 1;
+   // operation->input_zero_point = etna_ml_zero_point(poperation->input_tensors[0]);
+   // operation->input_scale = poperation->input_tensors[0]->scale;
+   // operation->input_tensor_sizes[0] = operation->input_width *
+   //                                    operation->input_height *
+   //                                    operation->input_channels;
 
-   operation->output_count = 1;
-   operation->output_width = 1;
-   operation->output_height = 1;
-   operation->output_channels = poperation->output_tensors[0]->dims[3];
-   operation->output_zero_point = etna_tensor_zero_point(poperation->output_tensors[0]);
-   operation->output_scale = poperation->output_tensors[0]->scale;
-   operation->output_tensor_sizes[0] = operation->output_width *
-                                       operation->output_height *
-                                       operation->output_channels;
+   // operation->output_count = 1;
+   // operation->output_width = 1;
+   // operation->output_height = 1;
+   // operation->output_channels = poperation->output_tensors[0]->dims[3];
+   // operation->output_zero_point = etna_ml_zero_point(poperation->output_tensors[0]);
+   // operation->output_scale = poperation->output_tensors[0]->scale;
+   // operation->output_tensor_sizes[0] = operation->output_width *
+   //                                     operation->output_height *
+   //                                     operation->output_channels;
 
-   pipe_resource_reference(&operation->weight_tensor, poperation->conv.weight_tensor->resource);
-   operation->weight_width = poperation->conv.weight_tensor->dims[3];
-   operation->weight_height = 1;
-   operation->weight_zero_point = etna_tensor_zero_point(poperation->conv.weight_tensor);
-   operation->weight_scale = poperation->conv.weight_tensor->scale;
-   operation->weight_signed = poperation->conv.weight_tensor->is_signed;
+   // pipe_resource_reference(&operation->weight_tensor, poperation->conv.weight_tensor->resource);
+   // operation->weight_width = poperation->conv.weight_tensor->dims[3];
+   // operation->weight_height = 1;
+   // operation->weight_zero_point = etna_ml_zero_point(poperation->conv.weight_tensor);
+   // operation->weight_scale = poperation->conv.weight_tensor->scale;
+   // operation->weight_signed = poperation->conv.weight_tensor->is_signed;
 
-   pipe_resource_reference(&operation->bias_tensor, poperation->conv.bias_tensor->resource);
+   // pipe_resource_reference(&operation->bias_tensor, poperation->conv.bias_tensor->resource);
 }
 
 void

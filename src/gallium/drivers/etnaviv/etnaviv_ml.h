@@ -9,6 +9,7 @@
 #include "pipe/p_state.h"
 #include "util/u_dynarray.h"
 #include "etnaviv_context.h"
+#include "nir.h"
 
 #define MAX_CONFIG_BOS 4
 
@@ -143,6 +144,12 @@ struct etna_ml_tensor *etna_ml_get_tensor(struct etna_ml_subgraph *subgraph, uns
 struct pipe_resource *etna_ml_get_resource(struct etna_ml_subgraph *subgraph, unsigned idx);
 unsigned etna_ml_get_offset(struct etna_ml_subgraph *subgraph, unsigned idx);
 unsigned etna_ml_get_size(struct etna_ml_subgraph *subgraph, unsigned idx);
+const struct glsl_tensor_description *etna_ml_get_tensor_desc(const nir_def *tensor);
+bool etna_ml_tensor_is_signed(const nir_def *tensor);
+uint8_t etna_ml_zero_point(nir_def *tensor);
+unsigned nir_src_to_tensor_idx(nir_src *src);
+struct pipe_resource *nir_src_to_resource(struct etna_ml_subgraph *subgraph, nir_src *src);
+
 
 struct etna_bo *etna_ml_create_bo(struct pipe_context *pctx, size_t size);
 
@@ -151,9 +158,10 @@ struct pipe_resource *etna_ml_create_resource(struct pipe_context *pctx, size_t 
 struct etna_core_npu_info *etna_ml_get_core_info(struct etna_context *context);
 
 struct pipe_ml_subgraph *
-etna_ml_subgraph_create(struct pipe_context *context,
-                        const struct pipe_ml_operation *operations,
-                        unsigned count);
+etna_ml_subgraph_create(struct pipe_context *pcontext,
+                        struct nir_shader *psubgraph,
+                        struct pipe_resource **resources,
+                        unsigned resource_count);
 
 void
 etna_ml_subgraph_invoke(struct pipe_context *pctx, struct pipe_ml_subgraph *psubgraph,

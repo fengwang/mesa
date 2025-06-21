@@ -33,6 +33,9 @@
 #include "util/u_string.h"
 #include "util/simple_mtx.h"
 
+#define XXH_INLINE_ALL
+#include "util/xxhash.h"
+
 static simple_mtx_t glsl_type_cache_mutex = SIMPLE_MTX_INITIALIZER;
 
 static struct {
@@ -55,6 +58,7 @@ static struct {
    struct hash_table *struct_types;
    struct hash_table *interface_types;
    struct hash_table *subroutine_types;
+   struct hash_table *tensor_types;
 } glsl_type_cache;
 
 static const glsl_type *
@@ -423,6 +427,7 @@ glsl_get_bare_type(const glsl_type *t)
    case GLSL_TYPE_VOID:
    case GLSL_TYPE_SUBROUTINE:
    case GLSL_TYPE_ERROR:
+   case GLSL_TYPE_TENSOR:
       return t;
    }
 
@@ -1359,6 +1364,74 @@ glsl_cmat_type(const struct glsl_cmat_description *desc)
    return t;
 }
 
+static const glsl_type *
+make_tensor_type(linear_ctx *lin_ctx, const struct glsl_tensor_description desc)
+{
+   assert(lin_ctx != NULL);
+
+   glsl_type *t = linear_zalloc(lin_ctx, glsl_type);
+   t->base_type = GLSL_TYPE_TENSOR;
+   t->sampled_type = GLSL_TYPE_VOID;
+   t->vector_elements = 1;
+   t->tensor_desc = desc;
+
+   const glsl_type *element_type = glsl_simple_type(desc.element_type, 1, 1);
+   t->name_id = (uintptr_t ) linear_asprintf(lin_ctx, "tensor<%s, %u, %u, %u, %u, %u, %d, %f, %d>",
+                                             glsl_get_type_name(element_type),
+                                             desc.rank,
+                                             desc.dims[0], desc.dims[1], desc.dims[2], desc.dims[3],
+                                             desc.zero_point,
+                                             desc.scale,
+                                             desc.channels_last);
+
+   return t;
+}
+
+DERIVE_HASH_TABLE(glsl_tensor_description);
+
+const glsl_type *
+glsl_tensor_type(const struct glsl_tensor_description *desc)
+{
+   STATIC_ASSERT(sizeof(struct glsl_tensor_description) == 36);
+
+   simple_mtx_lock(&glsl_type_cache_mutex);
+   assert(glsl_type_cache.users > 0);
+   void *mem_ctx = glsl_type_cache.mem_ctx;
+
+   if (glsl_type_cache.tensor_types == NULL) {
+      glsl_type_cache.tensor_types =
+         glsl_tensor_description_table_create(mem_ctx);
+   }
+   struct hash_table *tensor_types = glsl_type_cache.tensor_types;
+
+   const struct hash_entry *entry =
+      _mesa_hash_table_search(tensor_types, desc);
+   if (entry == NULL) {
+      const glsl_type *t = make_tensor_type(glsl_type_cache.lin_ctx, *desc);
+
+      struct glsl_tensor_description *stored_desc = linear_zalloc(glsl_type_cache.lin_ctx, struct glsl_tensor_description);
+      memcpy(stored_desc, desc, sizeof(*desc));
+
+      entry = _mesa_hash_table_insert(tensor_types, (void *) (uintptr_t) stored_desc, (void *) t);
+   }
+
+   const glsl_type *t = (const glsl_type *)entry->data;
+   simple_mtx_unlock(&glsl_type_cache_mutex);
+
+   assert(t->base_type == GLSL_TYPE_TENSOR);
+   assert(t->tensor_desc.element_type == desc->element_type);
+   assert(t->tensor_desc.rank == desc->rank);
+   assert(t->tensor_desc.dims[0] == desc->dims[0]);
+   assert(t->tensor_desc.dims[1] == desc->dims[1]);
+   assert(t->tensor_desc.dims[2] == desc->dims[2]);
+   assert(t->tensor_desc.dims[3] == desc->dims[3]);
+   assert(t->tensor_desc.zero_point == desc->zero_point);
+   assert(t->tensor_desc.scale == desc->scale);
+   assert(t->tensor_desc.channels_last == desc->channels_last);
+
+   return t;
+}
+
 bool
 glsl_type_compare_no_precision(const glsl_type *a, const glsl_type *b)
 {
@@ -1782,6 +1855,7 @@ glsl_get_component_slots(const glsl_type *t)
    case GLSL_TYPE_ATOMIC_UINT:
    case GLSL_TYPE_VOID:
    case GLSL_TYPE_ERROR:
+   case GLSL_TYPE_TENSOR:
       break;
    }
 
@@ -1851,6 +1925,7 @@ glsl_get_component_slots_aligned(const glsl_type *t, unsigned offset)
    case GLSL_TYPE_ATOMIC_UINT:
    case GLSL_TYPE_VOID:
    case GLSL_TYPE_ERROR:
+   case GLSL_TYPE_TENSOR:
       break;
    }
 
@@ -2932,6 +3007,7 @@ glsl_count_vec4_slots(const glsl_type *t, bool is_gl_vertex_input, bool is_bindl
    case GLSL_TYPE_ATOMIC_UINT:
    case GLSL_TYPE_VOID:
    case GLSL_TYPE_ERROR:
+   case GLSL_TYPE_TENSOR:
       break;
    }
 
@@ -3527,6 +3603,13 @@ glsl_get_cmat_description(const glsl_type *t)
    return &t->cmat_desc;
 }
 
+const struct glsl_tensor_description *
+glsl_get_tensor_description(const glsl_type *t)
+{
+   assert(t->base_type == GLSL_TYPE_TENSOR);
+   return &t->tensor_desc;
+}
+
 unsigned
 glsl_get_length(const glsl_type *t)
 {
@@ -3776,6 +3859,7 @@ glsl_get_natural_size_align_bytes(const glsl_type *type,
    case GLSL_TYPE_SUBROUTINE:
    case GLSL_TYPE_VOID:
    case GLSL_TYPE_ERROR:
+   case GLSL_TYPE_TENSOR:
       unreachable("type does not have a natural size");
    }
 }
@@ -3836,6 +3920,7 @@ glsl_get_word_size_align_bytes(const glsl_type *type,
    case GLSL_TYPE_SUBROUTINE:
    case GLSL_TYPE_VOID:
    case GLSL_TYPE_ERROR:
+   case GLSL_TYPE_TENSOR:
       unreachable("type does not have a natural size");
    }
 }
@@ -3891,6 +3976,7 @@ glsl_get_vec4_size_align_bytes(const glsl_type *type,
    case GLSL_TYPE_SUBROUTINE:
    case GLSL_TYPE_VOID:
    case GLSL_TYPE_ERROR:
+   case GLSL_TYPE_TENSOR:
       unreachable("type does not make sense for glsl_get_vec4_size_align_bytes()");
    }
 }

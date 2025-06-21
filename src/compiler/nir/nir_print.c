@@ -1684,6 +1684,28 @@ print_intrinsic_instr(nir_intrinsic_instr *instr, print_state *state)
                  glsl_interp_mode_name(nir_intrinsic_interp_mode(instr)));
          break;
 
+         case NIR_INTRINSIC_PADDING: {
+            fprintf(fp, "padding=");
+            switch (nir_intrinsic_padding(instr)) {
+            case nir_conv_padding_same:
+               fprintf(fp, "same");
+               break;
+            case nir_conv_padding_valid:
+               fprintf(fp, "valid");
+               break;
+            default:
+               fprintf(fp, "unknown");
+               break;
+            }
+            break;
+         }
+
+      case NIR_INTRINSIC_PERMUTATION: {
+         struct glsl_permutation perm = nir_intrinsic_permutation(instr);
+         fprintf(fp, "permutation=%d, %d, %d, %d", perm.dims[0], perm.dims[1], perm.dims[2], perm.dims[3]);
+         break;
+      }
+
       default: {
          unsigned off = info->index_map[idx] - 1;
          fprintf(fp, "%s=%d", nir_intrinsic_index_names[idx], instr->const_index[off]);
@@ -2808,6 +2830,10 @@ print_shader_info(const struct shader_info *info, FILE *fp)
       fprintf(fp, "max_primitives_out: %u\n", info->mesh.max_primitives_out);
       fprintf(fp, "primitive_type: %s\n", primitive_name(info->mesh.primitive_type));
       print_nz_bool(fp, "nv", info->mesh.nv);
+      break;
+
+      case MESA_SHADER_ML:
+      /* Nothing for now */
       break;
 
    default:
