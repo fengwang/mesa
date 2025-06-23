@@ -79,4 +79,28 @@ struct update_gfx12_args {
    uint32_t leaf_node_count;
 };
 
+struct micromap_prefix_sum_args {
+   VOID_REF triangles;
+   REF(radv_micromap_prefix_sum_partition) partitions;
+   REF(uint32_t) local_offsets;
+   uint32_t partition_count;
+   uint32_t stride;
+};
+
+struct micromap_copy_args {
+   VOID_REF src_addr;
+   VOID_REF dst_addr;
+};
+
+struct micromap_transcode_args {
+   VOID_REF triangles;
+   VOID_REF data;
+   VOID_REF dst;
+   REF(radv_micromap_prefix_sum_partition) partitions;
+   REF(uint32_t) local_offsets;
+   uint32_t triangle_count;
+   uint32_t data_offset;
+   uint32_t stride;
+};
+
 #endif /* BUILD_INTERFACE_H */

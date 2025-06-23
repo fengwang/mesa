@@ -25,6 +25,7 @@
 #include "radv_sdma.h"
 #include "sid.h"
 #include "vk_acceleration_structure.h"
+#include "vk_micromap.h"
 #include "vk_shader_module.h"
 
 #define TIMESTAMP_NOT_READY UINT64_MAX
@@ -1871,6 +1872,8 @@ query_clear_value(VkQueryType type)
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
+   case VK_QUERY_TYPE_MICROMAP_COMPACTED_SIZE_EXT:
+   case VK_QUERY_TYPE_MICROMAP_SERIALIZATION_SIZE_EXT:
       return (uint32_t)TIMESTAMP_NOT_READY;
    default:
       return 0;
@@ -1965,6 +1968,8 @@ radv_create_query_pool(struct radv_device *device, const VkQueryPoolCreateInfo *
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
+   case VK_QUERY_TYPE_MICROMAP_COMPACTED_SIZE_EXT:
+   case VK_QUERY_TYPE_MICROMAP_SERIALIZATION_SIZE_EXT:
       pool->stride = 8;
       break;
    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
@@ -2099,7 +2104,9 @@ radv_GetQueryPoolResults(VkDevice _device, VkQueryPool queryPool, uint32_t first
       case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR:
       case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
       case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
-      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR: {
+      case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
+      case VK_QUERY_TYPE_MICROMAP_COMPACTED_SIZE_EXT:
+      case VK_QUERY_TYPE_MICROMAP_SERIALIZATION_SIZE_EXT: {
          p_atomic_uint64_t const *src64 = (p_atomic_uint64_t const *)src;
          uint64_t value;
 
@@ -2511,6 +2518,8 @@ radv_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPoo
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_SIZE_KHR:
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SERIALIZATION_BOTTOM_LEVEL_POINTERS_KHR:
    case VK_QUERY_TYPE_ACCELERATION_STRUCTURE_SIZE_KHR:
+   case VK_QUERY_TYPE_MICROMAP_COMPACTED_SIZE_EXT:
+   case VK_QUERY_TYPE_MICROMAP_SERIALIZATION_SIZE_EXT:
       radv_copy_timestamp_query_result(cmd_buffer, pool, firstQuery, queryCount, dst_va, stride, flags);
       break;
    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
@@ -2823,6 +2832,56 @@ radv_CmdWriteAccelerationStructuresPropertiesKHR(VkCommandBuffer commandBuffer, 
          break;
       default:
          unreachable("Unhandle accel struct query type.");
+      }
+
+      radeon_emit(PKT3(PKT3_COPY_DATA, 4, 0));
+      radeon_emit(COPY_DATA_SRC_SEL(COPY_DATA_SRC_MEM) | COPY_DATA_DST_SEL(COPY_DATA_DST_MEM) | COPY_DATA_COUNT_SEL |
+                  COPY_DATA_WR_CONFIRM);
+      radeon_emit(va);
+      radeon_emit(va >> 32);
+      radeon_emit(query_va);
+      radeon_emit(query_va >> 32);
+
+      query_va += pool->stride;
+   }
+
+   radeon_end();
+   assert(cmd_buffer->cs->cdw <= cdw_max);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+radv_CmdWriteMicromapsPropertiesEXT(VkCommandBuffer commandBuffer, uint32_t micromapCount,
+                                    const VkMicromapEXT *pMicromaps, VkQueryType queryType, VkQueryPool queryPool,
+                                    uint32_t firstQuery)
+{
+   VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
+   VK_FROM_HANDLE(radv_query_pool, pool, queryPool);
+   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+   struct radeon_cmdbuf *cs = cmd_buffer->cs;
+   uint64_t pool_va = radv_buffer_get_va(pool->bo);
+   uint64_t query_va = pool_va + pool->stride * firstQuery;
+
+   radv_cs_add_buffer(device->ws, cs, pool->bo);
+
+   radv_emit_cache_flush(cmd_buffer);
+
+   ASSERTED unsigned cdw_max = radeon_check_space(device->ws, cs, 6 * micromapCount);
+
+   radeon_begin(cs);
+
+   for (uint32_t i = 0; i < micromapCount; ++i) {
+      VK_FROM_HANDLE(vk_micromap, micromap, pMicromaps[i]);
+
+      uint64_t va = micromap->va;
+      switch (queryType) {
+      case VK_QUERY_TYPE_MICROMAP_COMPACTED_SIZE_EXT:
+         va += offsetof(struct radv_micromap_header, size);
+         break;
+      case VK_QUERY_TYPE_MICROMAP_SERIALIZATION_SIZE_EXT:
+         va += offsetof(struct radv_micromap_header, serialization_size);
+         break;
+      default:
+         unreachable("Unhandle micromap query type.");
       }
 
       radeon_emit(PKT3(PKT3_COPY_DATA, 4, 0));

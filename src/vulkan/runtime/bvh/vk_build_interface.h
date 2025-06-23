@@ -43,7 +43,8 @@ layout (constant_id = BUILD_FLAGS_ID) const int BUILD_FLAGS = 0;
 #endif
 
 #define VK_BUILD_FLAG_ALWAYS_ACTIVE (1u << 0)
-#define VK_BUILD_FLAG_COUNT 1
+#define VK_BUILD_FLAG_HAS_MICROMAPS (1u << 1)
+#define VK_BUILD_FLAG_COUNT 2
 
 #define VK_BUILD_FLAG(flag) ((BUILD_FLAGS & flag) != 0)
 

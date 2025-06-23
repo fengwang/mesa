@@ -87,6 +87,11 @@ build_triangle(inout vk_aabb bounds, VOID_REF dst_ptr, vk_bvh_geometry_data geom
    DEREF(node).geometry_id_and_flags = geom_data.geometry_id;
    DEREF(node).id = 9;
 
+   if (VK_BUILD_FLAG(VK_BUILD_FLAG_HAS_MICROMAPS)) {
+      DEREF(node).opacity_addr = geom_data.micromap_addr;
+      DEREF(node).opacity_index = vk_load_micromap_index(geom_data, global_id);
+   }
+
    return is_valid;
 }
 

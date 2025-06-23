@@ -126,6 +126,8 @@ struct vk_ir_aabb_node {
 struct vk_ir_triangle_node {
    vk_ir_node base;
    float coords[3][3];
+   uint64_t opacity_addr;
+   int32_t opacity_index;
    uint32_t triangle_id;
    uint32_t id;
    uint32_t geometry_id_and_flags;
@@ -151,6 +153,8 @@ struct vk_bvh_geometry_data {
    uint64_t data;
    uint64_t indices;
    uint64_t transform;
+   uint64_t micromap_indices;
+   uint64_t micromap_addr;
 
    uint32_t geometry_id;
    uint32_t geometry_type;
@@ -158,6 +162,9 @@ struct vk_bvh_geometry_data {
    uint32_t stride;
    uint32_t vertex_format;
    uint32_t index_format;
+   uint32_t micromap_index_stride;
+   uint32_t micromap_index_type;
+   uint32_t micromap_base_index;
 };
 
 #endif

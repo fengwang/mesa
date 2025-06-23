@@ -12,10 +12,37 @@
 
 #include "build_helpers.h"
 
+uint64_t
+radv_encode_micromap_addr(vk_ir_triangle_node src)
+{
+   bool use_special_index = src.opacity_index < 0;
+
+   radv_micromap_triangle_header micromap_header;
+   micromap_header.offset = 0;
+   micromap_header.level = 0;
+   if (!use_special_index) {
+      micromap_header = DEREF(
+         INDEX(radv_micromap_triangle_header, src.opacity_addr + SIZEOF(radv_micromap_header), src.opacity_index));
+   }
+
+   uint64_t micromap_addr = OFFSET(src.opacity_addr, micromap_header.offset) & RADV_MICROMAP_ADDR_ADDR_MASK;
+   if (use_special_index) {
+      micromap_addr = (uint64_t((-src.opacity_index) - 1) << RADV_MICROMAP_ADDR_SPECIAL_INDEX_SHIFT) |
+                      RADV_MICROMAP_ADDR_SPECIAL_INDEX_ENABLE;
+   } else {
+      micromap_addr |= uint64_t(micromap_header.level) << RADV_MICROMAP_ADDR_SUBDIVISION_LEVEL_SHIFT;
+   }
+
+   return micromap_addr;
+}
+
 void
 radv_encode_triangle_gfx10_3(VOID_REF dst_addr, vk_ir_triangle_node src)
 {
    REF(radv_bvh_triangle_node) dst = REF(radv_bvh_triangle_node)(dst_addr);
+
+   if (VK_BUILD_FLAG(VK_BUILD_FLAG_HAS_MICROMAPS))
+      DEREF(dst).micromap_addr = radv_encode_micromap_addr(src);
 
    DEREF(dst).coords = src.coords;
    DEREF(dst).triangle_id = src.triangle_id;
@@ -266,6 +293,12 @@ radv_encode_instance_gfx12(VOID_REF dst, vk_ir_instance_node src)
       instance_pointer_flags |= 256;
 
    uint64_t bvh_addr = addr_to_node(src.base_ptr + blas_header.bvh_offset);
+
+   if ((flags & VK_GEOMETRY_INSTANCE_FORCE_OPACITY_MICROMAP_2_STATE_EXT) != 0)
+      bvh_addr |= RADV_GFX12_INSTANCE_FORCE_2_STATE_MICROMAPS;
+   if ((flags & VK_GEOMETRY_INSTANCE_DISABLE_OPACITY_MICROMAPS_EXT) != 0)
+      bvh_addr |= RADV_GFX12_INSTANCE_DISABLE_MICROMAPS;
+
    bit_writer_write(child_writer, uint32_t(bvh_addr & 0xffffffff), 32);
    bit_writer_write(child_writer, uint32_t(bvh_addr >> 32) | (instance_pointer_flags << (54 - 32)), 32);
    bit_writer_write(child_writer, src.custom_instance_and_mask & 0xffffff, 32);
@@ -316,8 +349,6 @@ radv_encode_instance_gfx12(VOID_REF dst, vk_ir_instance_node src)
    DEREF(user_data).custom_instance = src.custom_instance_and_mask & 0xffffff;
    DEREF(user_data).instance_index = src.instance_id;
    DEREF(user_data).bvh_offset = blas_header.bvh_offset;
-   DEREF(user_data).blas_addr = src.base_ptr;
-   DEREF(user_data).primitive_base_indices_offset = blas_header.primitive_base_indices_offset;
    DEREF(user_data).leaf_node_offsets_offset = blas_header.leaf_node_offsets_offset;
 }
 

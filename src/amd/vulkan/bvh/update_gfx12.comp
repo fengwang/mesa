@@ -117,7 +117,13 @@ main()
 
          VOID_REF dst_leaf_node = OFFSET(dst_bvh, child_offset);
          if (geom_data.geometry_type == VK_GEOMETRY_TYPE_TRIANGLES_KHR) {
-            radv_build_triangle(bounds, dst_leaf_node, geom_data, primitive_index, true);
+            vk_ir_triangle_node triangle_node;
+            radv_build_triangle(bounds, triangle_node, dst_leaf_node, geom_data, primitive_index, true);
+
+            if (VK_BUILD_FLAG(VK_BUILD_FLAG_HAS_MICROMAPS)) {
+               VOID_REF micromap_addrs = OFFSET(args.dst, bvh_offset + SIZEOF(radv_gfx12_box_node));
+               DEREF(INDEX(uint64_t, micromap_addrs, child_offset / 128)) = radv_encode_micromap_addr(triangle_node);
+            }
          } else {
             VOID_REF src_ptr = OFFSET(geom_data.data, primitive_index * geom_data.stride);
             radv_build_aabb(bounds, src_ptr, dst_leaf_node, geometry_index, primitive_index, true);

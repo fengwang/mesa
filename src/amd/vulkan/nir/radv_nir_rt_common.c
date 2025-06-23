@@ -6,8 +6,8 @@
 
 #include "nir/radv_nir_rt_common.h"
 #include "bvh/bvh.h"
-#include "radv_debug.h"
 #include "nir_builder.h"
+#include "radv_debug.h"
 
 static nir_def *build_node_to_addr(struct radv_device *device, nir_builder *b, nir_def *node, bool skip_type_and);
 
@@ -319,42 +319,17 @@ nir_build_vec3_mat_mult(nir_builder *b, nir_def *vec, nir_def *matrix[], bool tr
 }
 
 nir_def *
-radv_load_vertex_position(struct radv_device *device, nir_builder *b, nir_def *instance_addr, nir_def *geometry_id,
-                          nir_def *primitive_id, uint32_t index)
+radv_load_vertex_position(struct radv_device *device, nir_builder *b, nir_def *primitive_addr, uint32_t index)
 {
    const struct radv_physical_device *pdev = radv_device_physical(device);
 
    if (radv_use_bvh8(pdev)) {
-      nir_def *addr_offsets =
-         nir_build_load_global(b, 4, 32,
-                               nir_iadd_imm(b, instance_addr,
-                                            sizeof(struct radv_gfx12_instance_node) +
-                                               offsetof(struct radv_gfx12_instance_node_user_data, blas_addr)));
-      nir_def *bvh_offset =
-         nir_build_load_global(b, 1, 32,
-                               nir_iadd_imm(b, instance_addr,
-                                            sizeof(struct radv_gfx12_instance_node) +
-                                               offsetof(struct radv_gfx12_instance_node_user_data, bvh_offset)));
-
-      nir_def *addr = nir_pack_64_2x32(b, nir_channels(b, addr_offsets, 0x3));
-
-      nir_def *base_index_offset =
-         nir_iadd(b, nir_channel(b, addr_offsets, 2), nir_imul_imm(b, geometry_id, sizeof(uint32_t)));
-      nir_def *base_index = nir_build_load_global(b, 1, 32, nir_iadd(b, addr, nir_u2u64(b, base_index_offset)));
-
-      nir_def *offset_offset = nir_iadd(b, nir_channel(b, addr_offsets, 3),
-                                        nir_imul_imm(b, nir_iadd(b, base_index, primitive_id), sizeof(uint32_t)));
-      nir_def *offset = nir_build_load_global(b, 1, 32, nir_iadd(b, addr, nir_u2u64(b, offset_offset)));
-      offset = nir_iadd(b, offset, bvh_offset);
-
       /* Assume that vertices are uncompressed. */
-      offset = nir_iadd_imm(b, offset,
-                            ROUND_DOWN_TO(RADV_GFX12_PRIMITIVE_NODE_HEADER_SIZE / 8, 4) + index * 3 * sizeof(float));
-
+      uint32_t offset = ROUND_DOWN_TO(RADV_GFX12_PRIMITIVE_NODE_HEADER_SIZE / 8, 4) + index * 3 * sizeof(float);
       nir_def *data[4];
       for (uint32_t i = 0; i < ARRAY_SIZE(data); i++) {
-         data[i] = nir_build_load_global(b, 1, 32, nir_iadd(b, addr, nir_u2u64(b, offset)));
-         offset = nir_iadd_imm(b, offset, 4);
+         data[i] = nir_build_load_global(b, 1, 32, nir_iadd_imm(b, primitive_addr, offset));
+         offset += 4;
       }
 
       uint32_t subdword_offset = RADV_GFX12_PRIMITIVE_NODE_HEADER_SIZE % 32;
@@ -369,23 +344,8 @@ radv_load_vertex_position(struct radv_device *device, nir_builder *b, nir_def *i
       return nir_vec3(b, vertices[0], vertices[1], vertices[2]);
    }
 
-   nir_def *bvh_addr_id =
-      nir_build_load_global(b, 1, 64, nir_iadd_imm(b, instance_addr, offsetof(struct radv_bvh_instance_node, bvh_ptr)));
-   nir_def *bvh_addr = build_node_to_addr(device, b, bvh_addr_id, true);
-
-   nir_def *bvh_offset = nir_build_load_global(
-      b, 1, 32, nir_iadd_imm(b, instance_addr, offsetof(struct radv_bvh_instance_node, bvh_offset)));
-   nir_def *accel_struct = nir_isub(b, bvh_addr, nir_u2u64(b, bvh_offset));
-   nir_def *base_indices_offset = nir_build_load_global(
-      b, 1, 32,
-      nir_iadd_imm(b, accel_struct, offsetof(struct radv_accel_struct_header, primitive_base_indices_offset)));
-   nir_def *base_index_offset = nir_iadd(b, base_indices_offset, nir_imul_imm(b, geometry_id, sizeof(uint32_t)));
-   nir_def *base_index = nir_build_load_global(b, 1, 32, nir_iadd(b, accel_struct, nir_u2u64(b, base_index_offset)));
-
-   nir_def *offset = nir_imul_imm(b, nir_iadd(b, base_index, primitive_id), sizeof(struct radv_bvh_triangle_node));
-   offset = nir_iadd_imm(b, offset, sizeof(struct radv_bvh_box32_node) + index * 3 * sizeof(float));
-
-   return nir_build_load_global(b, 3, 32, nir_iadd(b, bvh_addr, nir_u2u64(b, offset)));
+   uint32_t offset = index * 3 * sizeof(float);
+   return nir_build_load_global(b, 3, 32, nir_iadd_imm(b, primitive_addr, offset));
 }
 
 void
@@ -460,13 +420,111 @@ radv_load_instance_id(struct radv_device *device, nir_builder *b, nir_def *insta
  * is assumed to be an actual hit. */
 static nir_def *
 hit_is_opaque(nir_builder *b, nir_def *sbt_offset_and_flags, const struct radv_ray_flags *ray_flags,
-              nir_def *geometry_id_and_flags)
+              nir_def *geometry_id_and_flags, nir_def *opacity)
 {
-   nir_def *opaque = nir_uge_imm(b, nir_ior(b, geometry_id_and_flags, sbt_offset_and_flags),
-                                 RADV_INSTANCE_FORCE_OPAQUE | RADV_INSTANCE_NO_FORCE_NOT_OPAQUE);
+   nir_def *opaque;
+   nir_def *combined_flags = nir_ior(b, geometry_id_and_flags, sbt_offset_and_flags);
+   if (opacity) {
+      opaque = nir_ieq_imm(b, opacity, VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT);
+      opaque = nir_bcsel(b, nir_test_mask(b, sbt_offset_and_flags, RADV_INSTANCE_FORCE_OPAQUE), nir_imm_bool(b, true),
+                         opaque);
+      opaque = nir_bcsel(b, nir_ieq_imm(b, nir_iand_imm(b, sbt_offset_and_flags, RADV_INSTANCE_NO_FORCE_NOT_OPAQUE), 0),
+                         nir_imm_bool(b, false), opaque);
+   } else {
+      opaque =
+         nir_uge(b, combined_flags, nir_imm_int(b, RADV_INSTANCE_FORCE_OPAQUE | RADV_INSTANCE_NO_FORCE_NOT_OPAQUE));
+   }
+
    opaque = nir_bcsel(b, ray_flags->force_opaque, nir_imm_true(b), opaque);
    opaque = nir_bcsel(b, ray_flags->force_not_opaque, nir_imm_false(b), opaque);
    return opaque;
+}
+
+static nir_def *
+load_opacity(nir_builder *b, nir_def *addr, nir_def *level, nir_def *barycentrics)
+{
+   nir_def *triangle_count = nir_ishl(b, nir_imm_int(b, 1), level);
+   nir_def *max_triangle_index_v = nir_iadd_imm(b, triangle_count, -1);
+   nir_def *triangle_count_f = nir_i2f32(b, triangle_count);
+
+   nir_def *fu = nir_fmul(b, nir_channel(b, barycentrics, 0), triangle_count_f);
+   nir_def *fv = nir_fmul(b, nir_channel(b, barycentrics, 1), triangle_count_f);
+
+   nir_def *iu = nir_imul_imm(b, nir_f2i32(b, fu), 2);
+   nir_def *iv = nir_f2i32(b, fv);
+
+   nir_def *fu_fract = nir_ffract(b, fu);
+   nir_def *fv_fract = nir_ffract(b, fv);
+
+   /* if The sum is >1, we are inside the second triangle of a triangle pair with some iu,iv integer coordinates. */
+   nir_def *other_triangle = nir_fgt_imm(b, nir_fadd(b, fu_fract, fv_fract), 1.0);
+   iu = nir_bcsel(b, other_triangle, nir_iadd_imm(b, iu, 1), iu);
+
+   /* iv counting from v2. */
+   nir_def *iv_reversed = nir_isub(b, max_triangle_index_v, iv);
+
+   /* Reduce iu if the index would be out of bounds otherwise. */
+   nir_def *overflow = nir_ige(b, iu, nir_imul_imm(b, iv_reversed, 2));
+   iu = nir_bcsel(b, overflow, nir_imul_imm(b, iv_reversed, 2), iu);
+
+   /* The micro triangles are arranged in rows, which allows us to index them using a multiplication instead of
+    * performing many bitwise operations to compute the space filling curve of the spec.
+    */
+   nir_def *num_row_triangles_reversed = nir_imul(b, iv_reversed, iv_reversed);
+
+   nir_def *index = nir_iadd(b, num_row_triangles_reversed, iu);
+
+   nir_def *load_addr = nir_iadd(b, addr, nir_u2u64(b, nir_udiv_imm(b, index, 4)));
+
+   nir_def *data = nir_u2u32(b, nir_load_global(b, load_addr, 1, 1, 8));
+   nir_def *bit_offset = nir_imul_imm(b, nir_umod(b, index, nir_imm_int(b, 4)), 2);
+
+   return nir_isub_imm(b, -1, nir_iand_imm(b, nir_ishr(b, data, bit_offset), 0b11));
+}
+
+static nir_def *
+get_opacity(struct radv_device *device, nir_builder *b, const struct radv_ray_traversal_args *args, nir_def *addr, nir_def *barycentrics, nir_def *force_2_state, nir_def *disable)
+{
+   const struct radv_physical_device *pdev = radv_device_physical(device);
+
+   nir_def *addr_hi = nir_channel(b, addr, 1);
+   nir_def *use_special_index = nir_test_mask(b, addr_hi, RADV_MICROMAP_ADDR_SPECIAL_INDEX_ENABLE >> 32);
+
+   nir_def *ignored, *non_ignored, *special_index, *loaded;
+   nir_push_if(b, disable);
+   {
+      ignored = nir_imm_int(b, VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT);
+   }
+   nir_push_else(b, NULL);
+   {
+      nir_push_if(b, use_special_index);
+      {
+         special_index = nir_isub_imm(b, -1, nir_ushr_imm(b, addr_hi, RADV_MICROMAP_ADDR_SPECIAL_INDEX_SHIFT - 32));
+      }
+      nir_push_else(b, NULL);
+      {
+         nir_def *level = nir_ubitfield_extract_imm(b, addr_hi, RADV_MICROMAP_ADDR_SUBDIVISION_LEVEL_SHIFT - 32, 4);
+
+         if (pdev->info.gfx_level >= GFX9)
+            addr_hi = nir_ior_imm(b, addr_hi, 0xffff0000);
+         else
+            addr_hi = nir_iand_imm(b, addr_hi, 0xffff);
+
+         loaded = load_opacity(b, nir_pack_64_2x32_split(b, nir_channel(b, addr, 0), addr_hi), level, barycentrics);
+      }
+      nir_pop_if(b, NULL);
+      non_ignored = nir_if_phi(b, special_index, loaded);
+
+      force_2_state =
+         nir_ior(b, force_2_state, nir_test_mask(b, args->flags, SpvRayFlagsForceOpacityMicromap2StateEXTMask));
+
+      nir_def *is_4_state = nir_ilt(b, non_ignored, nir_imm_int(b, VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT));
+
+      non_ignored = nir_bcsel(b, nir_iand(b, force_2_state, is_4_state), nir_iadd_imm(b, non_ignored, 2), non_ignored);
+   }
+   nir_pop_if(b, NULL);
+
+   return nir_if_phi(b, ignored, non_ignored);
 }
 
 static nir_def *
@@ -521,7 +579,7 @@ insert_traversal_triangle_case(struct radv_device *device, nir_builder *b, const
    if (!args->triangle_cb)
       return;
 
-   struct radv_triangle_intersection intersection;
+   struct radv_triangle_intersection intersection = {0};
    intersection.t = nir_channel(b, result, 0);
    nir_def *div = nir_channel(b, result, 1);
    intersection.t = nir_fdiv(b, intersection.t, div);
@@ -549,19 +607,46 @@ insert_traversal_triangle_case(struct radv_device *device, nir_builder *b, const
                               nir_flt(b, args->tmin, intersection.t), not_cull));
       {
          intersection.base.node_addr = build_node_to_addr(device, b, bvh_node, false);
-         nir_def *triangle_info = nir_build_load_global(
-            b, 2, 32,
-            nir_iadd_imm(b, intersection.base.node_addr, offsetof(struct radv_bvh_triangle_node, triangle_id)));
-         intersection.base.primitive_id = nir_channel(b, triangle_info, 0);
-         intersection.base.geometry_id_and_flags = nir_channel(b, triangle_info, 1);
+
+         nir_def *divs[2] = {div, div};
+
+         nir_def *opacity = NULL;
+         if (args->has_opacity_micromap) {
+            nir_def *triangle_info = nir_build_load_global(
+               b, 4, 32,
+               nir_iadd_imm(b, intersection.base.node_addr, offsetof(struct radv_bvh_triangle_node, micromap_addr)));
+            nir_def *micromap_addr = nir_channels(b, triangle_info, 0x3);
+            intersection.base.primitive_id = nir_channel(b, triangle_info, 2);
+            intersection.base.geometry_id_and_flags = nir_channel(b, triangle_info, 3);
+
+            intersection.barycentrics = nir_fdiv(b, nir_channels(b, result, 0xc), nir_vec(b, divs, 2));
+
+            nir_def *instance_flags = nir_load_deref(b, args->vars.sbt_offset_and_flags);
+            nir_def *force_2_state = nir_test_mask(b, instance_flags, RADV_INSTANCE_FORCE_2_STATE_MICROMAPS);
+            nir_def *disable_micromap = nir_test_mask(b, instance_flags, RADV_INSTANCE_DISABLE_MICROMAPS);
+            opacity = get_opacity(device, b, args, micromap_addr, intersection.barycentrics, force_2_state, disable_micromap);
+         } else {
+            nir_def *triangle_info = nir_build_load_global(
+               b, 2, 32,
+               nir_iadd_imm(b, intersection.base.node_addr, offsetof(struct radv_bvh_triangle_node, triangle_id)));
+            intersection.base.primitive_id = nir_channel(b, triangle_info, 0);
+            intersection.base.geometry_id_and_flags = nir_channel(b, triangle_info, 1);
+         }
+
          intersection.base.opaque = hit_is_opaque(b, nir_load_deref(b, args->vars.sbt_offset_and_flags), ray_flags,
-                                                  intersection.base.geometry_id_and_flags);
+                                                  intersection.base.geometry_id_and_flags, opacity);
 
          not_cull = nir_bcsel(b, intersection.base.opaque, ray_flags->no_cull_opaque, ray_flags->no_cull_no_opaque);
+
+         if (opacity) {
+            not_cull =
+               nir_iand(b, not_cull, nir_ine_imm(b, opacity, VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT));
+         }
+
          nir_push_if(b, not_cull);
          {
-            nir_def *divs[2] = {div, div};
-            intersection.barycentrics = nir_fdiv(b, nir_channels(b, result, 0xc), nir_vec(b, divs, 2));
+            if (!intersection.barycentrics)
+               intersection.barycentrics = nir_fdiv(b, nir_channels(b, result, 0xc), nir_vec(b, divs, 2));
 
             args->triangle_cb(b, &intersection, args, ray_flags);
          }
@@ -575,7 +660,7 @@ insert_traversal_triangle_case(struct radv_device *device, nir_builder *b, const
 static void
 insert_traversal_triangle_case_gfx12(struct radv_device *device, nir_builder *b,
                                      const struct radv_ray_traversal_args *args, const struct radv_ray_flags *ray_flags,
-                                     nir_def *result, nir_def *bvh_node)
+                                     nir_def *result, nir_def *global_bvh_node, nir_def *bvh_node)
 {
    if (!args->triangle_cb)
       return;
@@ -587,13 +672,45 @@ insert_traversal_triangle_case_gfx12(struct radv_device *device, nir_builder *b,
                            nir_flt(b, args->tmin, intersection.t)));
    {
       intersection.frontface = nir_inot(b, nir_test_mask(b, nir_channel(b, result, 3), 1));
-      intersection.base.node_addr = build_node_to_addr(device, b, bvh_node, false);
+      intersection.base.node_addr = build_node_to_addr(device, b, global_bvh_node, false);
       intersection.base.primitive_id = nir_ishr_imm(b, nir_channel(b, result, 3), 1);
       intersection.base.geometry_id_and_flags = nir_ishr_imm(b, nir_channel(b, result, 8), 2);
       intersection.base.opaque = nir_inot(b, nir_test_mask(b, nir_channel(b, result, 2), 1u << 31));
       intersection.barycentrics = nir_fabs(b, nir_channels(b, result, 0x3 << 1));
 
-      nir_push_if(b, nir_bcsel(b, intersection.base.opaque, ray_flags->no_cull_opaque, ray_flags->no_cull_no_opaque));
+      nir_def *opacity = NULL;
+      if (args->has_opacity_micromap) {
+         nir_def *bvh_addr = build_node_to_addr(device, b, nir_load_deref(b, args->vars.bvh_base), true);
+         nir_def *addr_offset = nir_iadd_imm(b, nir_imul_imm(b, nir_ushr_imm(b, bvh_node, 4), 8), sizeof(struct radv_gfx12_box_node));
+
+         nir_def *micromap_addr = nir_build_load_global(b, 2, 32, nir_iadd(b, bvh_addr, nir_u2u64(b, addr_offset)));
+
+         nir_def *base_ptr = nir_load_deref(b, args->vars.bvh_base);
+         base_ptr = nir_unpack_64_2x32_split_y(b, base_ptr);
+         nir_def *force_2_state = nir_test_mask(b, base_ptr, RADV_GFX12_INSTANCE_FORCE_2_STATE_MICROMAPS >> 32);
+         nir_def *disable_micromap = nir_test_mask(b, base_ptr, RADV_GFX12_INSTANCE_DISABLE_MICROMAPS >> 32);
+         opacity = get_opacity(device, b, args, micromap_addr, intersection.barycentrics, force_2_state, disable_micromap);
+
+         intersection.base.primitive_id = nir_iand_imm(b, intersection.base.primitive_id, 0xfffffff);
+         intersection.base.geometry_id_and_flags = nir_iand_imm(b, intersection.base.geometry_id_and_flags, 0xffffff);
+
+         intersection.base.opaque = nir_ieq_imm(b, opacity, VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT);
+
+         intersection.base.opaque =
+            nir_bcsel(b, nir_test_mask(b, base_ptr, 1u << (54 - 32)), nir_imm_bool(b, true), intersection.base.opaque);
+         intersection.base.opaque =
+            nir_bcsel(b, nir_test_mask(b, base_ptr, 2u << (54 - 32)), nir_imm_bool(b, false), intersection.base.opaque);
+      }
+
+      nir_def *not_cull =
+         nir_bcsel(b, intersection.base.opaque, ray_flags->no_cull_opaque, ray_flags->no_cull_no_opaque);
+
+      if (args->has_opacity_micromap) {
+         not_cull =
+            nir_iand(b, not_cull, nir_ine_imm(b, opacity, VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT));
+      }
+
+      nir_push_if(b, not_cull);
       {
          args->triangle_cb(b, &intersection, args, ray_flags);
       }
@@ -618,7 +735,7 @@ insert_traversal_aabb_case(struct radv_device *device, nir_builder *b, const str
       intersection.primitive_id = nir_channel(b, triangle_info, 0);
       intersection.geometry_id_and_flags = nir_channel(b, triangle_info, 1);
       intersection.opaque = hit_is_opaque(b, nir_load_deref(b, args->vars.sbt_offset_and_flags), ray_flags,
-                                          intersection.geometry_id_and_flags);
+                                          intersection.geometry_id_and_flags, NULL);
 
       nir_push_if(b, nir_bcsel(b, intersection.opaque, ray_flags->no_cull_opaque, ray_flags->no_cull_no_opaque));
       {
@@ -996,8 +1113,15 @@ radv_build_ray_traversal_gfx12(struct radv_device *device, nir_builder *b, const
 
       nir_def *global_bvh_node = nir_iadd(b, nir_load_deref(b, args->vars.bvh_base), nir_u2u64(b, bvh_node));
 
+      nir_def *bvh_base = nir_unpack_64_2x32(b, nir_load_deref(b, args->vars.bvh_base));
+      if (args->has_opacity_micromap) {
+         nir_def *bvh_base_hi = nir_channel(b, bvh_base, 1);
+         bvh_base_hi = nir_iand_imm(b, bvh_base_hi, ~((RADV_GFX12_INSTANCE_DISABLE_MICROMAPS | RADV_GFX12_INSTANCE_FORCE_2_STATE_MICROMAPS) >> 32));
+         bvh_base = nir_vector_insert_imm(b, bvh_base, bvh_base_hi, 1);
+      }
+
       nir_def *result =
-         nir_bvh8_intersect_ray_amd(b, 32, desc, nir_unpack_64_2x32(b, nir_load_deref(b, args->vars.bvh_base)),
+         nir_bvh8_intersect_ray_amd(b, 32, desc, bvh_base,
                                     nir_ishr_imm(b, args->cull_mask, 24), nir_load_deref(b, args->vars.tmax),
                                     nir_load_deref(b, args->vars.origin), nir_load_deref(b, args->vars.dir), bvh_node);
 
@@ -1086,7 +1210,7 @@ radv_build_ray_traversal_gfx12(struct radv_device *device, nir_builder *b, const
          nir_push_else(b, NULL);
          {
             nir_push_if(b, ray_flags.no_skip_triangles);
-            insert_traversal_triangle_case_gfx12(device, b, args, &ray_flags, result, global_bvh_node);
+            insert_traversal_triangle_case_gfx12(device, b, args, &ray_flags, result, global_bvh_node, bvh_node);
             nir_pop_if(b, NULL);
          }
          nir_pop_if(b, NULL);
