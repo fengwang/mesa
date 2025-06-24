@@ -439,7 +439,6 @@ handleVASliceDataBufferType(vlVaContext *context, vlVaBuffer *buf)
       context->bs.allocated_size += 3;
    }
 
-   format = u_reduce_video_profile(context->templat.profile);
    if (!context->desc.base.protected_playback) {
       switch (format) {
       case PIPE_VIDEO_FORMAT_MPEG4_AVC:
