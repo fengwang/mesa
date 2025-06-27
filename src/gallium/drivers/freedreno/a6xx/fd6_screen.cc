@@ -47,7 +47,10 @@ fd6_screen_is_format_supported(struct pipe_screen *pscreen,
                                unsigned storage_sample_count, unsigned usage)
 {
    struct fd_screen *screen = fd_screen(pscreen);
+   bool allow_suboptimal = usage & PIPE_BIND_SAMPLER_VIEW_SUBOPTIMAL;
    unsigned retval = 0;
+
+   usage &= ~PIPE_BIND_SAMPLER_VIEW_SUBOPTIMAL;
 
    if ((target >= PIPE_MAX_TEXTURE_TYPES) ||
        !valid_sample_count(sample_count)) {
@@ -69,7 +72,7 @@ fd6_screen_is_format_supported(struct pipe_screen *pscreen,
 
    if ((usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE)) &&
        has_tex &&
-       (target == PIPE_BUFFER ||
+       (target == PIPE_BUFFER || allow_suboptimal ||
         util_is_power_of_two_or_zero(util_format_get_blocksize(format)))) {
       retval |= usage & (PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE);
    }
