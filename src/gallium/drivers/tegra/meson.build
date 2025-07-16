@@ -13,6 +13,8 @@ files_tegra = files(
   'tegra_resource.c',
   'tegra_resource.h',
   'tegra_screen.c',
+  'tegra_task.c',
+  'tegra_task.h',
 )
 
 libtegra = static_library(
