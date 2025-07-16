@@ -503,6 +503,7 @@ enum pipe_flush_flags
 #define PIPE_BIND_CONST_BW    (1 << 26) /* Avoid using a data dependent layout (AFBC, UBWC, etc) */
 #define PIPE_BIND_VIDEO_DECODE_DPB     (1 << 27) /* video engine DPB decode reconstructed picture */
 #define PIPE_BIND_VIDEO_ENCODE_DPB     (1 << 28) /* video engine DPB encode reconstructed picture */
+#define PIPE_BIND_MEDIA     (1 << 29) /* resource used for media (en)coding */
 
 /**
  * Flags for the driver about resource behaviour:
