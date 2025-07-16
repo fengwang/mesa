@@ -26,12 +26,16 @@
 
 #include "pipe/p_state.h"
 
+#include "tegra_bo.h"
+
 struct winsys_handle;
 
 struct tegra_resource {
    struct pipe_resource base;
    struct pipe_resource *gpu;
    unsigned int refcount;
+
+   struct tegra_bo *bo;
 
    uint64_t modifier;
    uint32_t stride;
@@ -73,5 +77,16 @@ tegra_surface_unwrap(struct pipe_surface *surface)
 
    return to_tegra_surface(surface)->gpu;
 }
+
+struct pipe_resource *
+tegra_resource_create(struct pipe_screen *pscreen,
+                      const struct pipe_resource *template);
+void tegra_resource_destroy(struct pipe_screen *pscreen,
+                                   struct pipe_resource *presource);
+bool tegra_resource_get_handle(struct pipe_screen *pscreen,
+                               struct pipe_context *pcontext,
+                               struct pipe_resource *presource,
+                               struct winsys_handle *handle,
+                               unsigned usage);
 
 #endif /* TEGRA_RESOURCE_H */
