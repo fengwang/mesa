@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 files_tegra = files(
+  'tegra_bo.c',
+  'tegra_bo.h',
   'tegra_context.c',
   'tegra_context.h',
   'tegra_resource.h',
