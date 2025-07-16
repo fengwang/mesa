@@ -6,6 +6,8 @@ files_tegra = files(
   'tegra_bo.h',
   'tegra_context.c',
   'tegra_context.h',
+  'tegra_engine.c',
+  'tegra_engine.h',
   'tegra_resource.h',
   'tegra_screen.c',
 )

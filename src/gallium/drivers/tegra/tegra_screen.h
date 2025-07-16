@@ -26,12 +26,16 @@
 
 #include "pipe/p_screen.h"
 
+#include "tegra_engine.h"
+
 struct tegra_screen {
    struct pipe_screen base;
    int fd;
 
    struct pipe_screen *gpu;
    int gpu_fd;
+
+   struct tegra_engine *nvjpg;
 };
 
 static inline struct tegra_screen *
