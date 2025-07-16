@@ -677,6 +677,7 @@ endif
 _va_drivers = [
   with_gallium_d3d12_video,
   with_gallium_nouveau,
+  with_gallium_tegra,
   with_gallium_r600,
   with_gallium_radeonsi,
   with_gallium_virgl,
