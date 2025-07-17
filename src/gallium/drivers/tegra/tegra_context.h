@@ -71,6 +71,8 @@ struct tegra_transfer {
 
    unsigned int count;
    void *map;
+
+   bool tegra;
 };
 
 static inline struct tegra_transfer *

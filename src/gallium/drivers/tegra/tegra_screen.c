@@ -45,12 +45,14 @@
 #include "tegra_context.h"
 #include "tegra_resource.h"
 #include "tegra_screen.h"
+#include "tegra_video.h"
 
 static void tegra_screen_destroy(struct pipe_screen *pscreen)
 {
    struct tegra_screen *screen = to_tegra_screen(pscreen);
 
    screen->gpu->destroy(screen->gpu);
+   tegra_video_fini(screen);
    free(pscreen);
 }
 
@@ -172,6 +174,9 @@ tegra_screen_resource_create(struct pipe_screen *pscreen,
    uint64_t modifier = DRM_FORMAT_MOD_INVALID;
    struct tegra_resource *resource;
    int err;
+
+   if (template->bind & PIPE_BIND_MEDIA)
+      return tegra_resource_create(pscreen, template);
 
    resource = calloc(1, sizeof(*resource));
    if (!resource)
@@ -305,9 +310,13 @@ tegra_screen_resource_get_handle(struct pipe_screen *pscreen,
       handle->handle = resource->handle;
       handle->stride = resource->stride;
    } else {
-      ret = screen->gpu->resource_get_handle(screen->gpu,
-                                             context ? context->gpu : NULL,
-                                             resource->gpu, handle, usage);
+      if (resource->bo)
+         ret = tegra_resource_get_handle(pscreen, pcontext, presource, handle,
+                                         usage);
+      else
+         ret = screen->gpu->resource_get_handle(screen->gpu,
+                                                context ? context->gpu : NULL,
+                                                resource->gpu, handle, usage);
    }
 
    return ret;
@@ -319,10 +328,14 @@ tegra_screen_resource_destroy(struct pipe_screen *pscreen,
 {
    struct tegra_resource *resource = to_tegra_resource(presource);
 
-   /* adjust private reference count */
-   p_atomic_add(&resource->gpu->reference.count, -resource->refcount);
-   pipe_resource_reference(&resource->gpu, NULL);
-   free(resource);
+   if (resource->bo)
+      tegra_resource_destroy(pscreen, presource);
+   else {
+      /* adjust private reference count */
+      p_atomic_add(&resource->gpu->reference.count, -resource->refcount);
+      pipe_resource_reference(&resource->gpu, NULL);
+      free(resource);
+   }
 }
 
 static void
@@ -592,6 +605,8 @@ tegra_screen_create(int fd)
    memcpy((void *)screen->base.shader_caps, screen->gpu->shader_caps, sizeof(screen->base.shader_caps));
    memcpy((void *)&screen->base.compute_caps, &screen->gpu->compute_caps, sizeof(screen->base.compute_caps));
    memcpy((void *)&screen->base.nir_options, &screen->gpu->nir_options, sizeof(screen->base.nir_options));
+
+   tegra_video_init(screen);
 
    return &screen->base;
 }

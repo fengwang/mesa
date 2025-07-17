@@ -32,6 +32,7 @@
 #include "tegra_context.h"
 #include "tegra_resource.h"
 #include "tegra_screen.h"
+#include "tegra_video.h"
 
 static void
 tegra_destroy(struct pipe_context *pcontext)
@@ -732,8 +733,12 @@ tegra_clear_render_target(struct pipe_context *pcontext,
                           unsigned int height,
                           bool render_condition)
 {
+   struct tegra_resource *res = to_tegra_resource(pdst->texture);
    struct tegra_context *context = to_tegra_context(pcontext);
    struct tegra_surface *dst = to_tegra_surface(pdst);
+
+   if (res->bo)
+      return;
 
    context->gpu->clear_render_target(context->gpu, dst->gpu, color, dstx,
                                      dsty, width, height, render_condition);
@@ -904,6 +909,35 @@ tegra_surface_destroy(struct pipe_context *pcontext,
 }
 
 static void *
+tegra_transfer_resource_map(struct pipe_context *pcontext,
+                            struct pipe_resource *presource,
+                            unsigned level, unsigned usage,
+                            const struct pipe_box *box,
+                            struct pipe_transfer **ptransfer)
+{
+   struct tegra_resource *resource = to_tegra_resource(presource);
+   struct tegra_transfer *transfer;
+
+   transfer = calloc(1, sizeof(*transfer));
+   if (!transfer)
+      return NULL;
+
+   transfer->base.stride = resource->stride;
+   transfer->base.level = level;
+   transfer->base.usage = usage;
+   transfer->base.box = *box;
+
+   pipe_resource_reference(&transfer->base.resource, presource);
+
+   *ptransfer = &transfer->base;
+
+   transfer->map = tegra_bo_map(resource->bo);
+   transfer->tegra = true;
+
+   return transfer->map;
+}
+
+static void *
 tegra_transfer_map(struct pipe_context *pcontext,
                    struct pipe_resource *presource,
                    unsigned level, unsigned usage,
@@ -913,6 +947,10 @@ tegra_transfer_map(struct pipe_context *pcontext,
    struct tegra_resource *resource = to_tegra_resource(presource);
    struct tegra_context *context = to_tegra_context(pcontext);
    struct tegra_transfer *transfer;
+
+   if (resource->bo)
+      return tegra_transfer_resource_map(pcontext, presource, level, usage,
+                                         box, ptransfer);
 
    transfer = calloc(1, sizeof(*transfer));
    if (!transfer)
@@ -948,11 +986,26 @@ tegra_transfer_flush_region(struct pipe_context *pcontext,
 }
 
 static void
+tegra_transfer_resource_unmap(struct pipe_context *pcontext,
+                              struct pipe_transfer *ptransfer)
+{
+   struct tegra_resource *res = to_tegra_resource(ptransfer->resource);
+   struct tegra_transfer *transfer = to_tegra_transfer(ptransfer);
+
+   tegra_bo_unmap(res->bo);
+   pipe_resource_reference(&transfer->base.resource, NULL);
+   free(transfer);
+}
+
+static void
 tegra_transfer_unmap(struct pipe_context *pcontext,
                      struct pipe_transfer *ptransfer)
 {
    struct tegra_transfer *transfer = to_tegra_transfer(ptransfer);
    struct tegra_context *context = to_tegra_context(pcontext);
+
+   if (transfer->tegra)
+      return tegra_transfer_resource_unmap(pcontext, ptransfer);
 
    if (ptransfer->resource->target == PIPE_BUFFER)
       context->gpu->buffer_unmap(context->gpu, transfer->gpu);
@@ -1370,8 +1423,12 @@ tegra_screen_context_create(struct pipe_screen *pscreen, void *priv,
    context->base.texture_barrier = tegra_texture_barrier;
    context->base.memory_barrier = tegra_memory_barrier;
 
-   context->base.create_video_codec = tegra_create_video_codec;
-   context->base.create_video_buffer = tegra_create_video_buffer;
+   if (screen->nvjpg)
+      tegra_video_init_context(context);
+   else {
+      context->base.create_video_codec = tegra_create_video_codec;
+      context->base.create_video_buffer = tegra_create_video_buffer;
+   }
 
    context->base.create_compute_state = tegra_create_compute_state;
    context->base.bind_compute_state = tegra_bind_compute_state;
