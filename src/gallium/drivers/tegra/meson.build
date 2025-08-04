@@ -15,6 +15,8 @@ files_tegra = files(
   'tegra_screen.c',
   'tegra_task.c',
   'tegra_task.h',
+  'tegra_video.c',
+  'tegra_video.h',
 )
 
 libtegra = static_library(
