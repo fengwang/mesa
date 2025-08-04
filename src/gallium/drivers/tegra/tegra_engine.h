@@ -14,6 +14,10 @@
 #include "tegra_bo.h"
 #include "tegra_screen.h"
 
+enum host1x_classes {
+   HOST1X_CLASS_NVJPG = 0xC0
+};
+
 struct tegra_engine_ops {
    struct pipe_video_codec *
        (*create_video_codec)(struct pipe_context *context,
@@ -51,5 +55,7 @@ void tegra_engine_close(struct tegra_engine *engine);
 uint32_t tegra_engine_map_bo(struct tegra_engine *engine, struct tegra_bo *bo,
                              uint32_t flags);
 bool tegra_engine_unmap_bo(struct tegra_engine *engine, struct tegra_bo *bo);
+
+extern const struct tegra_engine_ops cle7d0_ops;
 
 #endif /* TEGRA_ENGINE_H */

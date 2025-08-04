@@ -19,6 +19,8 @@ files_tegra = files(
   'tegra_video.h',
 )
 
+subdir('engines')
+
 libtegra = static_library(
   'tegra',
   files_tegra,

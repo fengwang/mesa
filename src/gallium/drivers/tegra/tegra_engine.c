@@ -61,6 +61,12 @@ struct tegra_engine *tegra_engine_init(struct tegra_screen *screen,
       goto close_engine;
    }
 
+   switch (class) {
+      case HOST1X_CLASS_NVJPG:
+         engine->ops = &cle7d0_ops;
+         break;
+   }
+
    return engine;
 
 close_engine:

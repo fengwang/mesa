@@ -118,6 +118,10 @@ static bool tegra_is_video_format_supported(struct pipe_screen *pscreen,
 
 void tegra_video_init(struct tegra_screen *screen)
 {
+   screen->nvjpg = tegra_engine_init(screen, HOST1X_CLASS_NVJPG, 0);
+   if (!screen->nvjpg)
+      return;
+
    screen->base.get_video_param = tegra_get_video_param;
    screen->base.is_video_format_supported = tegra_is_video_format_supported;
 }
