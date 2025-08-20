@@ -803,11 +803,7 @@ fn calc_delays(f: &mut Function, sm: &dyn ShaderModel) -> u32 {
         } else if matches!(instr.op, Op::SrcBar(_)) {
             instr.op = Op::Nop(OpNop { label: None });
             MappedInstrs::One(instr)
-        } else if sm.exec_latency(&instr.op) > 1 {
-            // It's unclear exactly why but the blob inserts a Nop with a delay
-            // of 2 after every instruction which has an exec latency.  Perhaps
-            // it has something to do with .yld?  In any case, the extra 2
-            // cycles aren't worth the chance of weird bugs.
+        } else if instr.emits_deferred_barrier() {
             let mut nop = Instr::new_boxed(OpNop { label: None });
             nop.deps.set_delay(2);
             MappedInstrs::Many(vec![instr, nop])

@@ -8491,6 +8491,24 @@ impl Instr {
         matches!(&self.op, Op::Bar(_) | Op::BSync(_))
     }
 
+    /// Some barrier instruction set up a deferred barrier that following
+    /// Instructions may implicitly wait on. The conditions of which
+    /// instructions wait on those isn't entirely known to us, however a nop
+    /// can be used to force wait on completion of such a barrier.
+    pub fn emits_deferred_barrier(&self) -> bool {
+        match &self.op {
+            // TODO: BAR.DEFER_BLOCKING => true
+            Op::Bar(_) => false,
+            Op::MemBar(membar) => match membar.scope {
+                // TODO: .SM => false
+                MemScope::CTA => false,
+                // TODO: .VC => true
+                MemScope::GPU | MemScope::System => true,
+            },
+            _ => false,
+        }
+    }
+
     fn fmt_pred(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.pred.is_true() {
             write!(f, "@{} ", self.pred)?;
