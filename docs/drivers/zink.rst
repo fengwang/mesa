@@ -331,6 +331,8 @@ variable:
     Zap renderpass loads for DONT_CARE
   ``nogeneral``
     Disable GENERAL layout usage for supported hardware
+  ``dummydes``
+    Always use dummy descriptors even if nullDescriptor feature is available
 
 Vulkan Validation Layers
 ^^^^^^^^^^^^^^^^^^^^^^^^
