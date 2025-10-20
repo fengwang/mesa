@@ -2131,7 +2131,13 @@ instruction_restrictions(const struct brw_isa_info *isa,
 
       if (devinfo->ver == 9) {
          ERROR_IF(dst_type != BRW_TYPE_F,
-                  "CSEL destination type must be F");
+                  "CSEL destination type must be F for Gfx9.");
+      } else if (devinfo->verx10 < 125) {
+         ERROR_IF(dst_type != BRW_TYPE_F &&
+                  dst_type != BRW_TYPE_HF &&
+                  dst_type != BRW_TYPE_D &&
+                  dst_type != BRW_TYPE_W,
+                  "CSEL destination type must be F, HF, D, or W for Gfx11-12.");
       } else {
          ERROR_IF(dst_type != BRW_TYPE_F &&
                   dst_type != BRW_TYPE_HF &&
@@ -2139,7 +2145,7 @@ instruction_restrictions(const struct brw_isa_info *isa,
                   dst_type != BRW_TYPE_W &&
                   dst_type != BRW_TYPE_UD &&
                   dst_type != BRW_TYPE_UW,
-                  "CSEL destination type must be F, HF, *D, or *W");
+                  "CSEL destination type must be F, HF, *D, or *W for Gfx12.5+.");
       }
 
       for (unsigned s = 0; s < 3; s++) {
@@ -2147,12 +2153,19 @@ instruction_restrictions(const struct brw_isa_info *isa,
 
          if (devinfo->ver == 9) {
             ERROR_IF(src_type != BRW_TYPE_F,
-                     "CSEL source type must be F");
+                     "CSEL source type must be F for Gfx9.");
          } else {
-            ERROR_IF(src_type != BRW_TYPE_F && src_type != BRW_TYPE_HF &&
-                     src_type != BRW_TYPE_D && src_type != BRW_TYPE_UD &&
-                     src_type != BRW_TYPE_W && src_type != BRW_TYPE_UW,
-                     "CSEL source type must be F, HF, *D, or *W");
+            if (devinfo->verx10 < 125) {
+               ERROR_IF(src_type != BRW_TYPE_F && src_type != BRW_TYPE_HF &&
+                        src_type != BRW_TYPE_D &&
+                        src_type != BRW_TYPE_W,
+                        "CSEL source type must be F, HF, D, or W for Gfx11-12.");
+            } else {
+               ERROR_IF(src_type != BRW_TYPE_F && src_type != BRW_TYPE_HF &&
+                        src_type != BRW_TYPE_D && src_type != BRW_TYPE_UD &&
+                        src_type != BRW_TYPE_W && src_type != BRW_TYPE_UW,
+                        "CSEL source type must be F, HF, *D, or *W for Gfx12.5+.");
+            }
 
             ERROR_IF(brw_type_is_float(src_type) != brw_type_is_float(dst_type),
                      "CSEL cannot mix float and integer types.");

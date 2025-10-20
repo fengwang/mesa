@@ -137,21 +137,23 @@ brw_lower_csel(brw_shader &s)
          break;
       case BRW_TYPE_UW:
       case BRW_TYPE_UD:
-         /* CSEL doesn't support UW/UD but we can simply retype to use the
-          * signed types when comparing with == or !=.
-          */
-         supported = devinfo->ver >= 11 &&
-                     (inst->conditional_mod == BRW_CONDITIONAL_EQ ||
-                      inst->conditional_mod == BRW_CONDITIONAL_NEQ);
-
          /* Bspec 47408, Gfx125+ CSEL does support the both signed and unsigned
           * integer types.
           */
-         if (devinfo->verx10 < 125) {
+         supported = devinfo->verx10 >= 125;
+
+         if (!supported && devinfo->ver >= 11) {
+            /* If W/D are supported, we can simply retype to use the
+             * signed types when comparing with == or !=.
+             */
+            supported = inst->conditional_mod == BRW_CONDITIONAL_EQ ||
+                        inst->conditional_mod == BRW_CONDITIONAL_NEQ;
+
             new_type = inst->src[2].type == BRW_TYPE_UD ?
                        BRW_TYPE_D : BRW_TYPE_W;
          }
          break;
+
       default:
          break;
       }
