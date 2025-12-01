@@ -21,6 +21,7 @@ mod opt_instr_sched_postpass;
 mod opt_jump_thread;
 mod opt_lop;
 mod opt_out;
+mod opt_predication;
 mod opt_prmt;
 mod opt_uniform_instrs;
 mod qmd;
