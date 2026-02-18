@@ -224,6 +224,15 @@ panthor_ioctl_dev_query(int fd, unsigned long request, void *arg)
 
       return 0;
    }
+   case DRM_PANTHOR_DEV_QUERY_PROTECTED_INFO: {
+      struct drm_panthor_protected_info *protected_info =
+         (struct drm_panthor_protected_info *)dev_query->pointer;
+
+      /* Default values */
+      protected_info->features = 0;
+
+      return 0;
+   }
    default:
       fprintf(stderr, "Unknown DRM_IOCTL_PANTHOR_DEV_QUERY %d\n",
               dev_query->type);

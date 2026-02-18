@@ -86,6 +86,7 @@ struct panthor_kmod_dev {
       struct drm_panthor_csif_info csif;
       struct drm_panthor_timestamp_info timestamp;
       struct drm_panthor_group_priorities_info group_priorities;
+      struct drm_panthor_protected_info protected;
    } props;
 };
 
@@ -186,6 +187,9 @@ panthor_dev_query_props(struct panthor_kmod_dev *panthor_dev)
       props->supported_bo_flags |= PAN_KMOD_BO_FLAG_WB_MMAP;
    }
 
+   if (panthor_dev->props.protected.features & DRM_PANTHOR_PROTECTED_FEATURE_BASIC)
+      props->supported_bo_flags |= PAN_KMOD_BO_FLAG_PROTECTED;
+
    static_assert(sizeof(props->texture_features) ==
                     sizeof(panthor_dev->props.gpu.texture_features),
                  "Mismatch in texture_features array size");
@@ -285,6 +289,20 @@ panthor_kmod_dev_create(int fd, uint32_t flags, drmVersionPtr version,
          BITFIELD_BIT(PANTHOR_GROUP_PRIORITY_MEDIUM);
       panthor_dev->props.group_priorities.allowed_mask |=
          BITFIELD_BIT(PANTHOR_GROUP_PRIORITY_LOW);
+   }
+
+   if (version->version_major > 1 || version->version_minor >= 8) {
+      query = (struct drm_panthor_dev_query){
+         .type = DRM_PANTHOR_DEV_QUERY_PROTECTED_INFO,
+         .size = sizeof(panthor_dev->props.protected),
+         .pointer = (uint64_t)(uintptr_t)&panthor_dev->props.protected,
+      };
+
+      ret = pan_kmod_ioctl(fd, DRM_IOCTL_PANTHOR_DEV_QUERY, &query);
+      if (ret) {
+         mesa_loge("DRM_IOCTL_PANTHOR_DEV_QUERY failed (err=%d)", errno);
+         goto err_free_dev;
+      }
    }
 
    assert(!ret);
