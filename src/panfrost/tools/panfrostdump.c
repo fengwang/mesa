@@ -359,7 +359,7 @@ main(int argc, char *argv[])
                fclose(bodump);
 
                pandecode_inject_mmap(ctx, doh.bomap.iova, bos[j], doh.file_size,
-                                     NULL);
+                                     false, NULL);
 
             } else {
                perror("failed to open BO dump file");

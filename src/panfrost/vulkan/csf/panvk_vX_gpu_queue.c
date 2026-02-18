@@ -154,11 +154,11 @@ init_render_desc_ringbuf(struct panvk_gpu_queue *queue)
 
    if (dev->debug.decode_ctx) {
       pandecode_inject_mmap(dev->debug.decode_ctx, ringbuf->addr.dev,
-                            ringbuf->addr.host, ringbuf->size, NULL);
+                            ringbuf->addr.host, ringbuf->size, false, NULL);
       if (!tracing_enabled)
          pandecode_inject_mmap(dev->debug.decode_ctx,
                                ringbuf->addr.dev + ringbuf->size,
-                               ringbuf->addr.host, ringbuf->size, NULL);
+                               ringbuf->addr.host, ringbuf->size, false, NULL);
    }
 
    struct panvk_pool_alloc_info alloc_info = {
@@ -296,7 +296,7 @@ init_subqueue_tracing(struct panvk_gpu_queue *queue,
    if (dev->debug.decode_ctx) {
       pandecode_inject_mmap(dev->debug.decode_ctx, subq->tracebuf.addr.dev,
                             subq->tracebuf.addr.host, subq->tracebuf.size,
-                            NULL);
+                            false, NULL);
    }
 
    return VK_SUCCESS;

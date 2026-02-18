@@ -230,7 +230,7 @@ panvk_AllocateMemory(VkDevice _device,
 
       pandecode_inject_mmap(device->debug.decode_ctx, mem->addr.dev,
                             mem->debug.host_mapping, pan_kmod_bo_size(mem->bo),
-                            NULL);
+                            false, NULL);
    }
 
    panvk_memory_emit_report(device, mem, pAllocateInfo, VK_SUCCESS);

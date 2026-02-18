@@ -1616,7 +1616,7 @@ panfrost_ptr_map(struct pipe_context *pctx, struct pipe_resource *resource,
 
    if (dev->debug & (PAN_DBG_TRACE | PAN_DBG_SYNC)) {
       pandecode_inject_mmap(dev->decode_ctx, bo->ptr.gpu, bo->ptr.cpu,
-                            panfrost_bo_size(bo), NULL);
+                            panfrost_bo_size(bo), false, NULL);
    }
 
    /* Upgrade writes to uninitialized ranges to UNSYNCHRONIZED */
