@@ -1,5 +1,6 @@
 /*
  * Copyright © 2023 Collabora, Ltd.
+ * Copyright © 2026 Arm Ltd.
  * SPDX-License-Identifier: MIT
  */
 
@@ -550,6 +551,12 @@ struct pan_kmod_dev {
 
    /* Allocator attached to the device. */
    const struct pan_kmod_allocator *allocator;
+
+   /* DMA-buf heap for protected memory allocation */
+   struct {
+      int fd;
+      uint64_t size;
+   } protected_heap;
 
    /* User private data. Use pan_kmod_dev_{set,get}_user_priv() to access it. */
    void *user_priv;

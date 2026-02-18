@@ -1,10 +1,13 @@
 /*
  * Copyright © 2023 Collabora, Ltd.
+ * Copyright © 2026 Arm Ltd.
  * SPDX-License-Identifier: MIT
  */
 
 #include <string.h>
 #include <xf86drm.h>
+#include <linux/dma-heap.h>
+#include <sys/ioctl.h>
 
 #include "util/cache_ops.h"
 #include "util/u_memory.h"
@@ -47,6 +50,47 @@ static const struct pan_kmod_allocator default_allocator = {
    .free = default_free,
 };
 
+static void open_protected_dma_buf_heap(struct pan_kmod_dev *dev)
+{
+   dev->protected_heap.fd = -1;
+
+   if (dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_PROTECTED) {
+      /* Backend supports protected, prepare the protected DMA-buf heap */
+
+      char* protm_heap = getenv("PAN_MESA_PROTM_HEAP");
+      char *protm_size = getenv("PAN_MESA_PROTM_SIZE");
+
+      if (!protm_heap && !protm_size)
+         goto fail;
+
+      if (!protm_heap != !protm_size) {
+         mesa_loge("specify both PAN_MESA_PROTM_HEAP and PAN_MESA_PROTM_SIZE");
+         goto fail;
+      }
+
+      errno = 0;
+      char *endptr;
+      dev->protected_heap.size = (uint64_t)strtoull(protm_size, &endptr, 0);
+      if (errno != 0 || *endptr != '\0') {
+         mesa_loge("invalid protected memory heap size: %s", protm_size);
+         goto fail;
+      }
+
+      dev->protected_heap.fd = open(protm_heap, O_RDWR);
+      if (dev->protected_heap.fd < 0) {
+         mesa_loge("failed to open protected memory heap %s", protm_heap);
+         goto fail;
+      }
+
+      goto success;
+   }
+
+fail:
+   /* Failure, ensure supported protected BO flag is cleared */
+   dev->props.supported_bo_flags &= ~PAN_KMOD_BO_FLAG_PROTECTED;
+success:
+}
+
 struct pan_kmod_dev *
 pan_kmod_dev_create(int fd, uint32_t flags,
                     const struct pan_kmod_allocator *allocator)
@@ -65,6 +109,8 @@ pan_kmod_dev_create(int fd, uint32_t flags,
          const struct pan_kmod_ops *ops = drivers[i].ops;
 
          dev = ops->dev_create(fd, flags, version, allocator);
+         if (dev)
+            open_protected_dma_buf_heap(dev);
          break;
       }
    }
@@ -77,6 +123,9 @@ void
 pan_kmod_dev_destroy(struct pan_kmod_dev *dev)
 {
    dev->ops->dev_destroy(dev);
+
+   if (dev->protected_heap.fd >= 0)
+      close(dev->protected_heap.fd);
 }
 
 struct pan_kmod_bo *
@@ -85,25 +134,50 @@ pan_kmod_bo_alloc(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive_vm,
 {
    struct pan_kmod_bo *bo;
 
-   bo = dev->ops->bo_alloc(dev, exclusive_vm, size, flags);
-   if (!bo)
-      return NULL;
+   if (unlikely(flags & PAN_KMOD_BO_FLAG_PROTECTED)) {
+      if (dev->protected_heap.fd < 0) {
+         mesa_loge("protected memory heap not available");
+         return NULL;
+      }
 
-   /* We intentionally don't take the lock when filling the sparse array,
-    * because we just created the BO, and haven't exported it yet, so
-    * there's no risk of imports racing with our BO insertion.
-    */
-   struct pan_kmod_bo **slot =
-      util_sparse_array_get(&dev->handle_to_bo.array, bo->handle);
+      struct dma_heap_allocation_data heap_data = {
+         .len = size,
+         .fd_flags = O_RDWR | O_CLOEXEC,
+      };
 
-   if (!slot) {
-      mesa_loge("failed to allocate slot in the handle_to_bo array");
-      bo->dev->ops->bo_free(bo);
-      return NULL;
+      int ret = ioctl(dev->protected_heap.fd, DMA_HEAP_IOCTL_ALLOC, &heap_data);
+      if (ret) {
+         mesa_loge("failed to allocate protected memory");
+         return NULL;
+      }
+
+      bo = pan_kmod_bo_import(dev, heap_data.fd);
+      close(heap_data.fd);
+
+      if (bo)
+         bo->flags |= PAN_KMOD_BO_FLAG_NO_MMAP|PAN_KMOD_BO_FLAG_PROTECTED;
+   } else {
+      bo = dev->ops->bo_alloc(dev, exclusive_vm, size, flags);
+      if (!bo)
+         return NULL;
+
+      /* We intentionally don't take the lock when filling the sparse array,
+         * because we just created the BO, and haven't exported it yet, so
+         * there's no risk of imports racing with our BO insertion.
+         */
+      struct pan_kmod_bo **slot =
+         util_sparse_array_get(&dev->handle_to_bo.array, bo->handle);
+
+      if (!slot) {
+         mesa_loge("failed to allocate slot in the handle_to_bo array");
+         bo->dev->ops->bo_free(bo);
+         return NULL;
+      }
+
+      assert(*slot == NULL);
+      *slot = bo;
    }
 
-   assert(*slot == NULL);
-   *slot = bo;
    return bo;
 }
 
