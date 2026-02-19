@@ -58,13 +58,16 @@ struct panvk_physical_device {
    uint8_t cache_uuid[VK_UUID_SIZE];
 
    struct {
-      VkMemoryHeap heaps[1];
+      VkMemoryHeap heaps[2];
       uint32_t heap_count;
 
-      VkMemoryType types[4];
+      VkMemoryType types[5];
       uint32_t type_count;
 
       uint64_t max_supported_va;
+
+      uint32_t normal_type_bits;
+      uint32_t protected_type_bits;
    } memory;
 
    struct vk_sync_type drm_syncobj_type;
