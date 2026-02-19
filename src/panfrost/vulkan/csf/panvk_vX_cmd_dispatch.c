@@ -125,6 +125,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 {
    const struct panvk_shader_variant *cs =
       panvk_shader_only_variant(cmdbuf->state.compute.shader);
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    VkResult result;
 
    /* If there's no compute shader, we can skip the dispatch. */
@@ -146,6 +147,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
       info->direct.wg_count.z,
    };
    bool indirect = info->indirect.buffer_dev_addr != 0;
+   bool protm = !!(cmdbuf->vk.pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT);
 
    uint64_t tsd =
       panvk_per_arch(cmd_dispatch_prepare_tls)(cmdbuf, cs, &dim, indirect);
@@ -291,7 +293,8 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
       unsigned task_axis = MALI_TASK_AXIS_X;
       cs_trace_run_compute(b, tracing_ctx, cs_scratch_reg_tuple(b, 0, 4),
                            wg_per_task, task_axis,
-                           cs_shader_res_sel(0, 0, 0, 0));
+                           cs_shader_res_sel(0, 0, 0, 0),
+                           protm, dev->csf.sb.all_mask);
    } else {
       unsigned task_axis = MALI_TASK_AXIS_X;
       unsigned task_increment = 0;
@@ -299,7 +302,8 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
          cs, phys_dev, &dim, &task_axis, &task_increment);
       cs_trace_run_compute(b, tracing_ctx, cs_scratch_reg_tuple(b, 0, 4),
                            task_increment, task_axis,
-                           cs_shader_res_sel(0, 0, 0, 0));
+                           cs_shader_res_sel(0, 0, 0, 0),
+                           protm, dev->csf.sb.all_mask);
    }
 
 #if PAN_ARCH >= 11

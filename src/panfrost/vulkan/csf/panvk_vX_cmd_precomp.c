@@ -161,7 +161,7 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
    }
    cs_trace_run_compute(b, tracing_ctx, cs_scratch_reg_tuple(b, 0, 4),
                         task_increment, task_axis,
-                        cs_shader_res_sel(0, 0, 0, 0));
+                        cs_shader_res_sel(0, 0, 0, 0), false, 0);
 
    if (barrier & PANLIB_BARRIER_CSF_SYNC) {
 #if PAN_ARCH >= 11

@@ -2486,9 +2486,21 @@ GENX(pandecode_cs_trace)(struct pandecode_context *ctx, uint64_t trace,
 
    while (trace_size > 0) {
       uint32_t regs[256] = {};
-      uint64_t *ip = trace_data;
+      uint64_t ip = *(uint64_t*)trace_data;
+      uint64_t *instr;
 
-      uint64_t *instr = pandecode_fetch_gpu_mem(ctx, *ip, sizeof(*instr));
+      /* If the RUN_xxx is executed in protected mode, then we
+       * will see additional instructions first. Eat them!
+       */
+      while (true) {
+         instr = pandecode_fetch_gpu_mem(ctx, ip, sizeof(*instr));
+         cs_unpack(instr, CS_BASE, p);
+         if (p.opcode != MALI_CS_OPCODE_WAIT &&
+             p.opcode != MALI_CS_OPCODE_PROT_REGION) {
+            break;
+         }
+         ip += sizeof(uint64_t);
+      }
 
       /* v10 has 96 registers. v12+ have 128. */
       struct queue_ctx qctx = {
@@ -2501,7 +2513,7 @@ GENX(pandecode_cs_trace)(struct pandecode_context *ctx, uint64_t trace,
 
       pandecode_make_indent(ctx);
       print_cs_instr(ctx->dump_stream, instr);
-      fprintf(ctx->dump_stream, " // from tracepoint_%" PRIx64 "\n", *ip);
+      fprintf(ctx->dump_stream, " // from tracepoint_%" PRIx64 "\n", ip);
 
       cs_unpack(instr, CS_BASE, base);
 

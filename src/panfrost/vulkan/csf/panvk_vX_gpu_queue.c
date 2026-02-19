@@ -649,6 +649,8 @@ create_group(struct panvk_gpu_queue *queue,
       .priority = group_priority,
       .queues = DRM_PANTHOR_OBJ_ARRAY(ARRAY_SIZE(qc), qc),
       .vm_id = pan_kmod_vm_handle(dev->kmod.vm),
+      .flags = queue->vk.flags & VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT ?
+         DRM_PANTHOR_GROUP_CREATE_PROTECTED : 0,
    };
 
    int ret = pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_PANTHOR_GROUP_CREATE, &gc);
