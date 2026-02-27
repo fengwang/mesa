@@ -230,6 +230,9 @@ struct v3d_uncompiled_shader {
         uint16_t tf_specs_psiz[16];
         uint32_t num_tf_specs;
 
+        /* [prim_mode][poly_mode] */
+        struct v3d_uncompiled_shader *passthrough_gs[MESA_PRIM_COUNT][3];
+
         /* For caching */
         unsigned char sha1[SHA1_DIGEST_LENGTH];
 };
@@ -837,6 +840,12 @@ void v3d_flush_jobs_reading_resource(struct v3d_context *v3d,
                                      bool is_compute_pipeline);
 void v3d_update_compiled_shaders(struct v3d_context *v3d, uint8_t prim_mode);
 void v3d_update_compiled_cs(struct v3d_context *v3d);
+
+struct v3d_uncompiled_shader *
+v3d_get_passthrough_gs(struct pipe_context *pctx,
+                       struct v3d_uncompiled_shader *vs,
+                       enum mesa_prim mode,
+                       unsigned poly_mode);
 
 bool v3d_rt_format_is_emulated(enum pipe_format f);
 bool v3d_rt_format_supported(const struct v3d_device_info *devinfo,

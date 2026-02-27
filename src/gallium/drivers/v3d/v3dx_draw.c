@@ -1108,6 +1108,21 @@ v3d_update_job_tlb_load_store(struct v3d_job *job) {
         }
 }
 
+static bool
+v3d_needs_passthrough_gs(struct v3d_context *v3d)
+{
+        if (v3d->prog.bind_gs)
+                return false;
+
+        if (v3d->prog.bind_vs->base.ir.nir->info.outputs_written &
+            VARYING_BIT_EDGE) {
+                perf_debug("Using passthrough GS due to edge flags");
+                return true;
+        }
+
+        return false;
+}
+
 static void
 v3d_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
              unsigned drawid_offset,
@@ -1132,6 +1147,19 @@ v3d_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
         if (!v3d_render_condition_check(v3d))
                 return;
+
+        if (v3d_needs_passthrough_gs(v3d)) {
+                struct v3d_uncompiled_shader *gs =
+                        v3d_get_passthrough_gs(pctx, v3d->prog.bind_vs,
+                                               info->mode,
+                                               v3d->rasterizer->base.fill_front);
+
+                pctx->bind_gs_state(pctx, gs);
+                pctx->draw_vbo(pctx, info, drawid_offset, indirect,
+                               draws, num_draws);
+                pctx->bind_gs_state(pctx, NULL);
+                return;
+        }
 
         /* Fall back for weird desktop GL primitive restart values. */
         if (info->primitive_restart &&

@@ -26,6 +26,7 @@
 #include "util/u_inlines.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
+#include "util/u_prim.h"
 #include "util/ralloc.h"
 #include "util/hash_table.h"
 #include "util/u_upload_mgr.h"
@@ -457,6 +458,48 @@ v3d_shader_state_create(struct pipe_context *pctx,
         return so;
 }
 
+static enum mesa_prim
+v3d_rast_prim(enum mesa_prim mode, unsigned fill_mode)
+{
+        if (u_reduced_prim(mode) == MESA_PRIM_TRIANGLES) {
+                if (fill_mode == PIPE_POLYGON_MODE_POINT)
+                        return MESA_PRIM_POINTS;
+                else if (fill_mode == PIPE_POLYGON_MODE_LINE)
+                        return MESA_PRIM_LINES;
+        }
+
+        return mode;
+}
+
+struct v3d_uncompiled_shader *
+v3d_get_passthrough_gs(struct pipe_context *pctx,
+                       struct v3d_uncompiled_shader *vs,
+                       enum mesa_prim mode,
+                       unsigned poly_mode)
+{
+        if (vs->passthrough_gs[mode][poly_mode])
+                return vs->passthrough_gs[mode][poly_mode];
+
+        const struct nir_shader_compiler_options *options =
+                pctx->screen->nir_options[MESA_SHADER_GEOMETRY];
+
+        nir_shader *gs = nir_create_passthrough_gs(
+                options, vs->base.ir.nir, mode,
+                v3d_rast_prim(mode, poly_mode),
+                true, false, true);
+
+        struct pipe_shader_state state = {
+                .type = PIPE_SHADER_IR_NIR,
+                .ir.nir = gs,
+        };
+
+        struct v3d_uncompiled_shader *gs_so =
+                v3d_shader_state_create(pctx, &state);
+
+        vs->passthrough_gs[mode][poly_mode] = gs_so;
+        return gs_so;
+}
+
 /* Key ued with the RAM cache */
 struct v3d_cache_key {
         struct v3d_key *key;
@@ -762,7 +805,8 @@ v3d_update_compiled_gs(struct v3d_context *v3d, uint8_t prim_mode)
                             V3D_DIRTY_RASTERIZER |
                             V3D_DIRTY_UNCOMPILED_GS |
                             V3D_DIRTY_PRIM_MODE |
-                            V3D_DIRTY_FS_INPUTS))) {
+                            V3D_DIRTY_FS_INPUTS |
+                            V3D_DIRTY_FLAT_SHADE_FLAGS))) {
                 return;
         }
 
@@ -784,6 +828,16 @@ v3d_update_compiled_gs(struct v3d_context *v3d, uint8_t prim_mode)
         key->per_vertex_point_size =
                 (prim_mode == MESA_PRIM_POINTS &&
                  v3d->rasterizer->base.point_size_per_vertex);
+
+        key->provoking_last = !v3d->rasterizer->base.flatshade_first;
+
+        struct v3d_fs_prog_data *fs = v3d->prog.fs->prog_data.fs;
+        for (int i = 0; i < fs->num_inputs; i++) {
+                if (BITSET_TEST(fs->flat_shade_flags, i)) {
+                        int slot = v3d_slot_get_slot(fs->input_slots[i]);
+                        key->flat_mask |= BITFIELD64_BIT(slot);
+                }
+        }
 
         struct v3d_uncompiled_shader *uncompiled = v3d->prog.bind_gs;
         struct v3d_compiled_shader *gs =
@@ -1069,6 +1123,13 @@ v3d_shader_state_delete(struct pipe_context *pctx, void *hwcso)
                 _mesa_hash_table_remove(v3d->prog.cache[s->info.stage], entry);
                 v3d_free_compiled_shader(shader);
         }
+
+        for (int i = 0; i < MESA_PRIM_COUNT; i++)
+                for (int j = 0; j < 3; j++)
+                        if (so->passthrough_gs[i][j])
+                                pctx->delete_gs_state(
+                                        pctx,
+                                        so->passthrough_gs[i][j]);
 
         ralloc_free(so->base.ir.nir);
         free(so);

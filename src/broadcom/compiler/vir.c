@@ -1056,9 +1056,44 @@ v3d_nir_lower_vs_early(struct v3d_compile *c)
         NIR_PASS(_, c->s, nir_opt_constant_folding);
 }
 
+static bool
+v3d_nir_lower_gs_sysvals_instr(nir_builder *b,
+                               nir_intrinsic_instr *intr,
+                               void *data)
+{
+        struct v3d_compile *c = data;
+
+        switch (intr->intrinsic) {
+        case nir_intrinsic_load_flat_mask:
+                b->cursor = nir_after_instr(&intr->instr);
+                nir_def_replace(&intr->def,
+                                nir_imm_int64(b, c->gs_key->flat_mask));
+                return true;
+
+        case nir_intrinsic_load_provoking_last:
+                b->cursor = nir_after_instr(&intr->instr);
+                nir_def_replace(&intr->def,
+                                nir_imm_int(b, c->gs_key->provoking_last));
+                return true;
+
+        default:
+                return false;
+        }
+}
+
+static bool
+v3d_nir_lower_gs_sysvals(nir_shader *s, struct v3d_compile *c)
+{
+        return nir_shader_intrinsics_pass(s,
+                                          v3d_nir_lower_gs_sysvals_instr,
+                                          nir_metadata_control_flow, c);
+}
+
 static void
 v3d_nir_lower_gs_early(struct v3d_compile *c)
 {
+        NIR_PASS(_, c->s, v3d_nir_lower_gs_sysvals, c);
+
         /* Split our I/O vars and dead code eliminate the unused
          * components.
          */

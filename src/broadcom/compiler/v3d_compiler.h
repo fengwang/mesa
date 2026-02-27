@@ -488,6 +488,8 @@ struct v3d_gs_key {
 
         bool is_coord;
         bool per_vertex_point_size;
+        bool provoking_last;
+        uint64_t flat_mask;
 };
 
 struct v3d_vs_key {

@@ -2362,6 +2362,12 @@ ntq_setup_gs_inputs(struct v3d_compile *c)
                                       nir_var_shader_in);
 
         nir_foreach_shader_in_variable(var, c->s) {
+                /* gl_PrimitiveIDIn is not a per-vertex array input, it is
+                 * handled via nir_intrinsic_load_primitive_id.
+                 */
+                if (var->data.location == VARYING_SLOT_PRIMITIVE_ID)
+                        continue;
+
                 /* All GS inputs are arrays with as many entries as vertices
                  * in the input primitive, but here we only care about the
                  * per-vertex input type.
