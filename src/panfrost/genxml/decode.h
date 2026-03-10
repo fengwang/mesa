@@ -38,6 +38,7 @@ struct pandecode_mapped_memory {
    void *addr;
    uint64_t gpu_va;
    bool ro;
+   bool protected;
    char name[32];
 };
 

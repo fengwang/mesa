@@ -1,5 +1,6 @@
 /*
  * Copyright © 2023 Collabora, Ltd.
+ * Copyright © 2026 Arm Ltd.
  * SPDX-License-Identifier: MIT
  */
 
@@ -118,6 +119,9 @@ enum pan_kmod_bo_flags {
     * the KMD to force non-coherent mappings on IO coherent setup.
     */
    PAN_KMOD_BO_FLAG_IO_COHERENT = BITFIELD_BIT(7),
+
+   /* Backed by protected memory. */
+   PAN_KMOD_BO_FLAG_PROTECTED = BITFIELD_BIT(8),
 };
 
 /* Allowed group priority flags. */
@@ -547,6 +551,12 @@ struct pan_kmod_dev {
 
    /* Allocator attached to the device. */
    const struct pan_kmod_allocator *allocator;
+
+   /* DMA-buf heap for protected memory allocation */
+   struct {
+      int fd;
+      uint64_t size;
+   } protected_heap;
 
    /* User private data. Use pan_kmod_dev_{set,get}_user_priv() to access it. */
    void *user_priv;

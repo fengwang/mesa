@@ -33,7 +33,7 @@ void pandecode_next_frame(struct pandecode_context *ctx);
 void pandecode_destroy_context(struct pandecode_context *ctx);
 
 void pandecode_inject_mmap(struct pandecode_context *ctx, uint64_t gpu_va,
-                           void *cpu, unsigned sz, const char *name);
+                           void *cpu, unsigned sz, bool protm, const char *name);
 
 void pandecode_inject_free(struct pandecode_context *ctx, uint64_t gpu_va,
                            unsigned sz);

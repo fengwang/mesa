@@ -918,8 +918,13 @@ panvk_GetImageMemoryRequirements2(VkDevice device,
          ? align64(size_non_sparse, alignment)
          : size_non_sparse;
 
-   pMemoryRequirements->memoryRequirements.memoryTypeBits =
-      BITFIELD_MASK(phys_dev->memory.type_count);
+   if (image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT) {
+      pMemoryRequirements->memoryRequirements.memoryTypeBits =
+         phys_dev->memory.protected_type_bits;
+   } else {
+      pMemoryRequirements->memoryRequirements.memoryTypeBits =
+         phys_dev->memory.normal_type_bits;
+   }
    pMemoryRequirements->memoryRequirements.alignment = alignment;
    pMemoryRequirements->memoryRequirements.size = size;
 

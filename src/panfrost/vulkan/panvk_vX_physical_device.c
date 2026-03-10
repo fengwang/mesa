@@ -171,6 +171,8 @@ panvk_per_arch(get_physical_device_extensions)(
       .EXT_physical_device_drm = true,
       .EXT_pipeline_creation_cache_control = true,
       .EXT_pipeline_creation_feedback = true,
+      .EXT_pipeline_protected_access =
+         device->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_PROTECTED,
       .EXT_pipeline_robustness = true,
 #ifdef PANVK_USE_WSI_PLATFORM
 	  .EXT_present_timing =
@@ -338,7 +340,8 @@ panvk_per_arch(get_physical_device_features)(
       .multiviewTessellationShader = false,
       .variablePointersStorageBuffer = true,
       .variablePointers = true,
-      .protectedMemory = false,
+      .protectedMemory =
+         device->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_PROTECTED,
       .samplerYcbcrConversion = true,
       .shaderDrawParameters = true,
 
@@ -435,7 +438,8 @@ panvk_per_arch(get_physical_device_features)(
       .dynamicRenderingLocalRead = true,
       .maintenance5 = true,
       .maintenance6 = true,
-      .pipelineProtectedAccess = false,
+      .pipelineProtectedAccess =
+         device->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_PROTECTED,
       .pipelineRobustness = true,
       .hostImageCopy = true,
       .pushDescriptor = true,

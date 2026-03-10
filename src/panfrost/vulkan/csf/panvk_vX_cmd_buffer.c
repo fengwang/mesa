@@ -55,8 +55,13 @@ emit_tls(struct panvk_cmd_buffer *cmdbuf)
       unsigned size = pan_get_total_stack_size(cmdbuf->state.tls.info.tls.size,
                                                thread_tls_alloc, core_id_range);
 
-      cmdbuf->state.tls.info.tls.ptr =
-         panvk_cmd_alloc_dev_mem(cmdbuf, tls, size, 4096).gpu;
+      if (cmdbuf->vk.pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT) {
+         cmdbuf->state.tls.info.tls.ptr =
+            panvk_cmd_alloc_dev_mem(cmdbuf, protected_tls, size, 4096).gpu;
+      } else {
+         cmdbuf->state.tls.info.tls.ptr =
+            panvk_cmd_alloc_dev_mem(cmdbuf, tls, size, 4096).gpu;
+      }
    }
 
    assert(!cmdbuf->state.tls.info.wls.size);
@@ -818,6 +823,7 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
    panvk_pool_reset(&cmdbuf->cs_pool);
    panvk_pool_reset(&cmdbuf->desc_pool);
    panvk_pool_reset(&cmdbuf->tls_pool);
+   panvk_pool_reset(&cmdbuf->protected_tls_pool);
    list_splicetail(&cmdbuf->push_sets, &pool->push_sets);
    list_inithead(&cmdbuf->push_sets);
 
@@ -852,6 +858,7 @@ panvk_destroy_cmdbuf(struct vk_command_buffer *vk_cmdbuf)
    panvk_pool_cleanup(&cmdbuf->cs_pool);
    panvk_pool_cleanup(&cmdbuf->desc_pool);
    panvk_pool_cleanup(&cmdbuf->tls_pool);
+   panvk_pool_cleanup(&cmdbuf->protected_tls_pool);
    list_splicetail(&cmdbuf->push_sets, &pool->push_sets);
    vk_command_buffer_finish(&cmdbuf->vk);
    vk_free(&dev->vk.alloc, cmdbuf);
@@ -918,6 +925,18 @@ panvk_create_cmdbuf(struct vk_command_pool *vk_pool, VkCommandBufferLevel level,
    };
    panvk_pool_init(&cmdbuf->tls_pool, device, &pool->tls_bo_pool, &pool->tls_big_bo_pool,
                    &tls_pool_props);
+
+   struct panvk_pool_properties protected_tls_pool_props = {
+      .create_flags =
+         panvk_device_adjust_bo_flags(device, PAN_KMOD_BO_FLAG_NO_MMAP|PAN_KMOD_BO_FLAG_PROTECTED),
+      .slab_size = 64 * 1024,
+      .label = "Protected TLS pool",
+      .prealloc = false,
+      .owns_bos = true,
+      .needs_locking = false,
+   };
+   panvk_pool_init(&cmdbuf->protected_tls_pool, device, NULL, NULL,
+                   &protected_tls_pool_props);
 
    for (uint32_t i = 0; i < ARRAY_SIZE(cmdbuf->utrace.uts); i++)
       u_trace_init(&cmdbuf->utrace.uts[i], &device->utrace.utctx);

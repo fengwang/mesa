@@ -95,6 +95,8 @@ panvk_AllocateMemory(VkDevice _device,
    struct panvk_device_memory *mem;
    bool can_be_exported = false;
    VkResult result;
+   bool protected_alloc = (1u << pAllocateInfo->memoryTypeIndex) &
+                           physical_device->memory.protected_type_bits;
 
    assert(pAllocateInfo->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
 
@@ -143,6 +145,9 @@ panvk_AllocateMemory(VkDevice _device,
       if (!can_be_exported &&
           (type->propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
          bo_flags |= PAN_KMOD_BO_FLAG_WB_MMAP;
+
+      if (protected_alloc)
+         bo_flags |= PAN_KMOD_BO_FLAG_NO_MMAP|PAN_KMOD_BO_FLAG_PROTECTED;
 
       bo_flags = panvk_device_adjust_bo_flags(device, bo_flags);
       mem->bo = pan_kmod_bo_alloc(device->kmod.dev,
@@ -218,7 +223,7 @@ panvk_AllocateMemory(VkDevice _device,
    }
 
    if (device->debug.decode_ctx) {
-      if (PANVK_DEBUG(DUMP) || PANVK_DEBUG(TRACE)) {
+      if ((PANVK_DEBUG(DUMP) || PANVK_DEBUG(TRACE)) && !protected_alloc) {
          void *cpu = pan_kmod_bo_mmap(mem->bo, 0, pan_kmod_bo_size(mem->bo),
                                       PROT_READ | PROT_WRITE, MAP_SHARED, NULL);
          if (cpu != MAP_FAILED)
@@ -230,7 +235,7 @@ panvk_AllocateMemory(VkDevice _device,
 
       pandecode_inject_mmap(device->debug.decode_ctx, mem->addr.dev,
                             mem->debug.host_mapping, pan_kmod_bo_size(mem->bo),
-                            NULL);
+                            protected_alloc, NULL);
    }
 
    panvk_memory_emit_report(device, mem, pAllocateInfo, VK_SUCCESS);

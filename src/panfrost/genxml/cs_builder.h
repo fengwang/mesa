@@ -1507,13 +1507,27 @@ enum cs_res_id {
 };
 
 static inline void
+cs_prot_region(struct cs_builder *b, unsigned size)
+{
+   cs_emit(b, PROT_REGION, I) {
+      I.size = size;
+   }
+}
+
+static inline void
 cs_run_compute(struct cs_builder *b, unsigned task_increment,
-               enum mali_task_axis task_axis, struct cs_shader_res_sel res_sel)
+               enum mali_task_axis task_axis, struct cs_shader_res_sel res_sel,
+               bool protm, unsigned protm_wait_mask)
 {
    /* Staging regs */
    cs_flush_loads(b);
 
    b->req_resource_mask |= CS_COMPUTE_RES;
+
+   if (unlikely(protm)) {
+      cs_wait_slots(b, protm_wait_mask);
+      cs_prot_region(b, 2 * sizeof(uint64_t));
+   }
 
    cs_emit(b, RUN_COMPUTE, I) {
       I.task_increment = task_increment;
@@ -1527,6 +1541,10 @@ cs_run_compute(struct cs_builder *b, unsigned task_increment,
       I.spd_select = res_sel.spd;
       I.tsd_select = res_sel.tsd;
       I.fau_select = res_sel.fau;
+   }
+
+   if (unlikely(protm)) {
+      cs_wait_slots(b, protm_wait_mask);
    }
 }
 
@@ -1616,16 +1634,26 @@ cs_run_idvs(struct cs_builder *b, uint32_t flags_override, bool malloc_enable,
 
 static inline void
 cs_run_fragment(struct cs_builder *b, bool enable_tem,
-                enum mali_tile_render_order tile_order)
+                enum mali_tile_render_order tile_order,
+                bool protm, unsigned protm_wait_mask)
 {
    /* Staging regs */
    cs_flush_loads(b);
 
    b->req_resource_mask |= CS_FRAG_RES;
 
+   if (unlikely(protm)) {
+      cs_wait_slots(b, protm_wait_mask);
+      cs_prot_region(b, 2 * sizeof(uint64_t));
+   }
+
    cs_emit(b, RUN_FRAGMENT, I) {
       I.enable_tem = enable_tem;
       I.tile_order = tile_order;
+   }
+
+   if (unlikely(protm)) {
+      cs_wait_slots(b, protm_wait_mask);
    }
 }
 
@@ -2054,21 +2082,19 @@ cs_store_state(struct cs_builder *b, struct cs_index address, int offset,
 }
 
 static inline void
-cs_prot_region(struct cs_builder *b, unsigned size)
-{
-   cs_emit(b, PROT_REGION, I) {
-      I.size = size;
-   }
-}
-
-static inline void
 cs_run_compute_indirect(struct cs_builder *b, unsigned wg_per_task,
-                        struct cs_shader_res_sel res_sel)
+                        struct cs_shader_res_sel res_sel,
+                        bool protm, unsigned protm_wait_mask)
 {
    /* Staging regs */
    cs_flush_loads(b);
 
    b->req_resource_mask |= CS_COMPUTE_RES;
+
+   if (unlikely(protm)) {
+      cs_wait_slots(b, protm_wait_mask);
+      cs_prot_region(b, 2 * sizeof(uint64_t));
+   }
 
    cs_emit(b, RUN_COMPUTE_INDIRECT, I) {
       I.workgroups_per_task = wg_per_task;
@@ -2081,6 +2107,10 @@ cs_run_compute_indirect(struct cs_builder *b, unsigned wg_per_task,
       I.spd_select = res_sel.spd;
       I.tsd_select = res_sel.tsd;
       I.fau_select = res_sel.fau;
+   }
+
+   if (unlikely(protm)) {
+      cs_wait_slots(b, protm_wait_mask);
    }
 }
 
@@ -2477,10 +2507,11 @@ struct cs_run_fragment_trace {
 static inline void
 cs_trace_run_fragment(struct cs_builder *b, const struct cs_tracing_ctx *ctx,
                       struct cs_index scratch_regs, bool enable_tem,
-                      enum mali_tile_render_order tile_order)
+                      enum mali_tile_render_order tile_order,
+                      bool protm, unsigned protm_wait_mask)
 {
    if (likely(!ctx->enabled)) {
-      cs_run_fragment(b, enable_tem, tile_order);
+      cs_run_fragment(b, enable_tem, tile_order, protm, protm_wait_mask);
       return;
    }
 
@@ -2493,7 +2524,7 @@ cs_trace_run_fragment(struct cs_builder *b, const struct cs_tracing_ctx *ctx,
    /* cs_run_xx() must immediately follow cs_load_ip_to() otherwise the IP
     * won't point to the right instruction. */
    cs_load_ip_to(b, data);
-   cs_run_fragment(b, enable_tem, tile_order);
+   cs_run_fragment(b, enable_tem, tile_order, protm, protm_wait_mask);
    cs_store64(b, data, tracebuf_addr, cs_trace_field_offset(run_fragment, ip));
 
    cs_store(b, cs_reg_tuple(b, 40, 7), tracebuf_addr, BITFIELD_MASK(7),
@@ -2660,10 +2691,11 @@ static inline void
 cs_trace_run_compute(struct cs_builder *b, const struct cs_tracing_ctx *ctx,
                      struct cs_index scratch_regs, unsigned task_increment,
                      enum mali_task_axis task_axis,
-                     struct cs_shader_res_sel res_sel)
+                     struct cs_shader_res_sel res_sel,
+                     bool protm, unsigned protm_wait_mask)
 {
    if (likely(!ctx->enabled)) {
-      cs_run_compute(b, task_increment, task_axis, res_sel);
+      cs_run_compute(b, task_increment, task_axis, res_sel, protm, protm_wait_mask);
       return;
    }
 
@@ -2675,7 +2707,7 @@ cs_trace_run_compute(struct cs_builder *b, const struct cs_tracing_ctx *ctx,
    /* cs_run_xx() must immediately follow cs_load_ip_to() otherwise the IP
     * won't point to the right instruction. */
    cs_load_ip_to(b, data);
-   cs_run_compute(b, task_increment, task_axis, res_sel);
+   cs_run_compute(b, task_increment, task_axis, res_sel, protm, protm_wait_mask);
    cs_store64(b, data, tracebuf_addr, cs_trace_field_offset(run_compute, ip));
 
    for (unsigned i = 0; i < 32; i += 16)
@@ -2691,10 +2723,11 @@ cs_trace_run_compute_indirect(struct cs_builder *b,
                               const struct cs_tracing_ctx *ctx,
                               struct cs_index scratch_regs,
                               unsigned wg_per_task,
-                              struct cs_shader_res_sel res_sel)
+                              struct cs_shader_res_sel res_sel,
+                              bool protm, unsigned protm_wait_mask)
 {
    if (likely(!ctx->enabled)) {
-      cs_run_compute_indirect(b, wg_per_task, res_sel);
+      cs_run_compute_indirect(b, wg_per_task, res_sel, protm, protm_wait_mask);
       return;
    }
 
@@ -2706,7 +2739,7 @@ cs_trace_run_compute_indirect(struct cs_builder *b,
    /* cs_run_xx() must immediately follow cs_load_ip_to() otherwise the IP
     * won't point to the right instruction. */
    cs_load_ip_to(b, data);
-   cs_run_compute_indirect(b, wg_per_task, res_sel);
+   cs_run_compute_indirect(b, wg_per_task, res_sel, protm, protm_wait_mask);
    cs_store64(b, data, tracebuf_addr, cs_trace_field_offset(run_compute, ip));
 
    for (unsigned i = 0; i < 32; i += 16)

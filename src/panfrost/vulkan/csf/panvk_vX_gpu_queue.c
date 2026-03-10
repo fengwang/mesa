@@ -154,11 +154,11 @@ init_render_desc_ringbuf(struct panvk_gpu_queue *queue)
 
    if (dev->debug.decode_ctx) {
       pandecode_inject_mmap(dev->debug.decode_ctx, ringbuf->addr.dev,
-                            ringbuf->addr.host, ringbuf->size, NULL);
+                            ringbuf->addr.host, ringbuf->size, false, NULL);
       if (!tracing_enabled)
          pandecode_inject_mmap(dev->debug.decode_ctx,
                                ringbuf->addr.dev + ringbuf->size,
-                               ringbuf->addr.host, ringbuf->size, NULL);
+                               ringbuf->addr.host, ringbuf->size, false, NULL);
    }
 
    struct panvk_pool_alloc_info alloc_info = {
@@ -296,7 +296,7 @@ init_subqueue_tracing(struct panvk_gpu_queue *queue,
    if (dev->debug.decode_ctx) {
       pandecode_inject_mmap(dev->debug.decode_ctx, subq->tracebuf.addr.dev,
                             subq->tracebuf.addr.host, subq->tracebuf.size,
-                            NULL);
+                            false, NULL);
    }
 
    return VK_SUCCESS;
@@ -658,6 +658,8 @@ create_group(struct panvk_gpu_queue *queue,
       .priority = group_priority,
       .queues = DRM_PANTHOR_OBJ_ARRAY(ARRAY_SIZE(qc), qc),
       .vm_id = pan_kmod_vm_handle(dev->kmod.vm),
+      .flags = queue->vk.flags & VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT ?
+         DRM_PANTHOR_GROUP_CREATE_PROTECTED : 0,
    };
 
    int ret = pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_PANTHOR_GROUP_CREATE, &gc);

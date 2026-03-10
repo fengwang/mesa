@@ -245,11 +245,17 @@ get_device_heaps(struct panvk_physical_device *device,
    int host_coherent_not_cached_idx = -1;
    int host_cached_not_coherent_idx = -1;
 
-   device->memory.heap_count = 1;
-   device->memory.heaps[0] = (VkMemoryHeap) {
+   device->memory.heaps[device->memory.heap_count++] = (VkMemoryHeap) {
       .size = get_system_heap_size(),
       .flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
    };
+
+   if (device->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_PROTECTED) {
+      device->memory.heaps[device->memory.heap_count++] = (VkMemoryHeap) {
+         .size = device->kmod.dev->protected_heap.size,
+         .flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+      };
+   }
 
    device->memory.type_count = 0;
 
@@ -314,6 +320,18 @@ get_device_heaps(struct panvk_physical_device *device,
          device->memory.types[host_coherent_not_cached_idx];
       device->memory.types[host_coherent_not_cached_idx] =
          host_cached_not_coherent_type;
+   }
+
+   device->memory.normal_type_bits = BITFIELD_MASK(device->memory.type_count);
+
+   if (device->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_PROTECTED) {
+      /* Protected memory, using a different heap */
+      device->memory.protected_type_bits = 1u << device->memory.type_count;
+      device->memory.types[device->memory.type_count++] = (VkMemoryType) {
+         .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                        VK_MEMORY_PROPERTY_PROTECTED_BIT,
+         .heapIndex = 1,
+      };
    }
 
    const uint64_t request_va =
@@ -563,11 +581,13 @@ panvk_GetPhysicalDeviceQueueFamilyProperties2(
    VK_OUTARRAY_MAKE_TYPED(VkQueueFamilyProperties2, out, pQueueFamilyProperties,
                           pQueueFamilyPropertyCount);
    unsigned arch = pan_arch(physical_device->kmod.dev->props.gpu_id);
+   bool protm = physical_device->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_PROTECTED;
 
    const VkQueueFamilyProperties qfamily_props[PANVK_QUEUE_FAMILY_COUNT] = {
       [PANVK_QUEUE_FAMILY_GPU] = {
          .queueFlags =
-            VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+            VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT |
+               (protm ? VK_QUEUE_PROTECTED_BIT : 0),
          /* On v10+ we can support up to 127 queues but this causes timeout on
             some CTS tests */
          .queueCount = arch >= 10 ? 2 : 1,

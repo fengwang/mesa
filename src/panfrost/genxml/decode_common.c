@@ -144,7 +144,8 @@ pandecode_add_name(struct pandecode_context *ctx,
    if (!name) {
       /* If we don't have a name, assign one */
 
-      snprintf(mem->name, sizeof(mem->name) - 1, "memory_%" PRIx64, gpu_va);
+      snprintf(mem->name, sizeof(mem->name) - 1, "%smemory_%" PRIx64,
+               mem->protected?"protected_":"", gpu_va);
    } else {
       assert((strlen(name) + 1) < sizeof(mem->name));
       memcpy(mem->name, name, strlen(name) + 1);
@@ -153,7 +154,7 @@ pandecode_add_name(struct pandecode_context *ctx,
 
 void
 pandecode_inject_mmap(struct pandecode_context *ctx, uint64_t gpu_va, void *cpu,
-                      unsigned sz, const char *name)
+                      unsigned sz, bool protected, const char *name)
 {
    simple_mtx_lock(&ctx->lock);
 
@@ -165,6 +166,7 @@ pandecode_inject_mmap(struct pandecode_context *ctx, uint64_t gpu_va, void *cpu,
    if (existing && existing->gpu_va == gpu_va) {
       existing->length = sz;
       existing->addr = cpu;
+      existing->protected = protected;
       pandecode_add_name(ctx, existing, gpu_va, name);
    } else {
       /* Otherwise, add a fresh mapping */
@@ -174,6 +176,7 @@ pandecode_inject_mmap(struct pandecode_context *ctx, uint64_t gpu_va, void *cpu,
       mapped_mem->gpu_va = gpu_va;
       mapped_mem->length = sz;
       mapped_mem->addr = cpu;
+      mapped_mem->protected = protected;
       pandecode_add_name(ctx, mapped_mem, gpu_va, name);
 
       /* Add it to the tree */
@@ -336,13 +339,19 @@ pandecode_dump_mappings(struct pandecode_context *ctx)
    pandecode_dump_file_open(ctx);
 
    rb_tree_foreach(struct pandecode_mapped_memory, it, &ctx->mmap_tree, node) {
-      if (!it->addr || !it->length)
+      if (!it->length)
          continue;
 
-      fprintf(ctx->dump_stream, "Buffer: %s gpu %" PRIx64 "\n\n", it->name,
-              it->gpu_va);
+      fprintf(ctx->dump_stream, "Buffer: %s gpu %" PRIx64 " length %zu bytes\n\n",
+              it->name, it->gpu_va, it->length);
 
-      u_hexdump(ctx->dump_stream, it->addr, it->length, false);
+      if (it->addr)
+         u_hexdump(ctx->dump_stream, it->addr, it->length, false);
+      else if (it->protected)
+         fprintf(ctx->dump_stream, "<protected memory>\n\n");
+      else
+         fprintf(ctx->dump_stream, "<No CPU mapping>\n\n");
+
       fprintf(ctx->dump_stream, "\n");
    }
 

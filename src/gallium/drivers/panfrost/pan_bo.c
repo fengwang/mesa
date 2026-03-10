@@ -413,10 +413,10 @@ panfrost_bo_create(struct panfrost_device *dev, size_t size, uint32_t flags,
    if (dev->debug & (PAN_DBG_TRACE | PAN_DBG_SYNC)) {
       if (flags & PAN_BO_INVISIBLE)
          pandecode_inject_mmap(dev->decode_ctx, bo->ptr.gpu, NULL,
-                               panfrost_bo_size(bo), NULL);
+                               panfrost_bo_size(bo), false, NULL);
       else if (!(flags & PAN_BO_DELAY_MMAP))
          pandecode_inject_mmap(dev->decode_ctx, bo->ptr.gpu, bo->ptr.cpu,
-                               panfrost_bo_size(bo), NULL);
+                               panfrost_bo_size(bo), false, NULL);
    }
 
    panfrost_bo_set_label(bo, label);

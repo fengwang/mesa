@@ -259,7 +259,8 @@ generate_tiler_oom_handler(struct panvk_device *dev,
             scratch_fbd_ptr_reg, scratch_regs);
 
          cs_trace_run_fragment(&b, &tracing_ctx, run_fragment_regs, false,
-                               MALI_TILE_RENDER_ORDER_Z_ORDER);
+                               MALI_TILE_RENDER_ORDER_Z_ORDER,
+                               false, dev->csf.sb.all_mask);
 
          panvk_per_arch(cs_ir_update_registers_to_next_layer)(
             &b, has_zs_ext, rt_count, current_fbd_ptr_reg, ir_fbd_word_0,

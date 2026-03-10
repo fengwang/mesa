@@ -3382,6 +3382,7 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
    const struct pan_fb_layout *fb = &cmdbuf->state.gfx.render.fb.layout;
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_FRAGMENT);
    bool has_oq_chain = cmdbuf->state.gfx.render.oq.chain != 0;
+   bool protm = !!(cmdbuf->vk.pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT);
 
    /* Now initialize the fragment bits. */
    cs_update_frag_ctx(b) {
@@ -3512,7 +3513,8 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
             scratch_fbd_ptr_reg, scratch_regs);
 
          cs_trace_run_fragment(b, tracing_ctx, run_fragment_regs, false,
-                               MALI_TILE_RENDER_ORDER_Z_ORDER);
+                               MALI_TILE_RENDER_ORDER_Z_ORDER,
+                               protm, dev->csf.sb.all_mask);
       } else {
          cs_move32_to(b, layer_count, cmdbuf->state.gfx.render.layer_count);
          cs_while(b, MALI_CS_CONDITION_GREATER, layer_count) {
@@ -3524,7 +3526,8 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
                scratch_fbd_ptr_reg, scratch_regs);
 
             cs_trace_run_fragment(b, tracing_ctx, run_fragment_regs, false,
-                                  MALI_TILE_RENDER_ORDER_Z_ORDER);
+                                  MALI_TILE_RENDER_ORDER_Z_ORDER,
+                                  protm, dev->csf.sb.all_mask);
 
             panvk_per_arch(cs_ir_update_registers_to_next_layer)(
                b, has_zs_ext, rt_count, layer_fbd_ptr_reg, ir_fbd_word_0,
@@ -3538,7 +3541,8 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
    cs_else(b) {
       if (cmdbuf->state.gfx.render.layer_count <= 1) {
          cs_trace_run_fragment(b, tracing_ctx, cs_scratch_reg_tuple(b, 0, 4),
-                               false, MALI_TILE_RENDER_ORDER_Z_ORDER);
+                               false, MALI_TILE_RENDER_ORDER_Z_ORDER,
+                               protm, dev->csf.sb.all_mask);
       } else {
          struct cs_index run_fragment_regs = cs_scratch_reg_tuple(b, 0, 4);
          struct cs_index remaining_layers = cs_scratch_reg32(b, 4);
@@ -3548,7 +3552,8 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
             cs_add32(b, remaining_layers, remaining_layers, -1);
 
             cs_trace_run_fragment(b, tracing_ctx, run_fragment_regs, false,
-                                  MALI_TILE_RENDER_ORDER_Z_ORDER);
+                                  MALI_TILE_RENDER_ORDER_Z_ORDER,
+                                  protm, dev->csf.sb.all_mask);
 
             cs_update_frag_ctx(b)
                cs_add64(b, cs_sr_reg64(b, FRAGMENT, FBD_POINTER),
