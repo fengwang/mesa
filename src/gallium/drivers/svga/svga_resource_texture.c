@@ -1295,7 +1295,8 @@ svga_texture_transfer_map_upload_create(struct svga_context *svga)
 void
 svga_texture_transfer_map_upload_destroy(struct svga_context *svga)
 {
-   u_upload_destroy(svga->tex_upload);
+   if (svga->tex_upload)
+      u_upload_destroy(svga->tex_upload);
 }
 
 
